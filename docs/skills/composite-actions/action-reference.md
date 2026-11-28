@@ -303,7 +303,7 @@ for xattr injection). Full centralization is deferred — the xattr/overlay arch
 incompatible with the composite action's current interface. See projectbluefin/dakota#231.
 
 Key design decisions:
-- `CHUNKAH_VERSION`, `CHUNKAH_SHA`, and `bootc-build/chunka/Containerfile.splitter` are all version-pinned. **Bump all three together** when upgrading — see `docs/skills/supply-chain.md` for the step-by-step procedure.
+- `CHUNKAH_VERSION`, `CHUNKAH_SHA256`, `CHUNKAH_SHA`, and `bootc-build/chunka/Containerfile.splitter` are all version-pinned. **Bump all four together** when upgrading. `CHUNKAH_SHA256` is the checksum of the vendored `Containerfile.splitter`: a reviewer sets it by hand from independently reviewed upstream provenance, it is never computed in CI, and the vendor job fails until it matches. See `docs/skills/supply-chain.md` for the step-by-step procedure.
 - `Containerfile.splitter` is vendored at `bootc-build/chunka/Containerfile.splitter` and referenced by local path (`${{ github.action_path }}/Containerfile.splitter`). It is **never fetched from the network at build time** — fetching from a mutable release URL is a supply-chain attack vector.
 - Existing OCI labels (`containers.bootc=1`, etc.) are passed to chunkah as a JSON file rather than on argv, to avoid E2BIG on large base images. The file is created with `sudo mktemp` in `/var/tmp` so root owns it — see the workarounds table below and `docs/skills/composite-actions.md` → Known workarounds.
 - Mandatory cleanup flags (`--prune /sysroot/ --label ostree.commit- --label ostree.final-diffid-`) strip stale OSTree annotations and are hardcoded — they are correctness requirements, not tuning knobs.
