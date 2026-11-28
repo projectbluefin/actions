@@ -195,6 +195,16 @@ matching instead:
 [[ "$(<"$GITHUB_OUTPUT")" == *"bluefin|sha256:deadbeef"* ]]
 ```
 
+### Asserting that something is absent
+
+A bare `! command` fails a bats test only when it is the last command of the test. Bash leaves a
+command negated with `!` out of `set -e` and out of the ERR trap, and bats relies on both, so a line
+such as `! grep -q pattern "$FILE"` in the middle of a test passes whatever `grep` finds. Use `run`
+and check the status on the next line: `run grep -q pattern "$FILE"`, then `[ "$status" -eq 1 ]`.
+`grep` exits 1 for "no match" and 2 for an error such as a missing file, so `-eq 1` also fails the
+test when the file was never written. `tests/bats/test_setup_runner.bats` checks the storage
+configuration and the rootful podman call log this way.
+
 ### Testing shell logic embedded in action YAML
 
 Composite action steps often have non-trivial shell logic inline in `action.yml` with no
