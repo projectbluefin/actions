@@ -320,7 +320,8 @@ EOF
   run_push
   [ "$status" -eq 0 ]
   # Only the inspect call should appear; no 'copy' call
-  ! grep -q '^copy ' "$SKOPEO_CALL_LOG" || ! grep "copy" "$SKOPEO_CALL_LOG" | grep -q "stable"
+  run grep -q '^copy ' "$SKOPEO_CALL_LOG"
+  [ "$status" -eq 1 ]
 }
 
 @test "skopeo copy called for each non-default alias tag" {
@@ -360,7 +361,9 @@ EOF
   run_push
   [ "$status" -eq 0 ]
   # 'copy' should not target the default tag
-  ! grep "copy" "$SKOPEO_CALL_LOG" | grep -q ":testing$" || true
+  grep -q 'copy .*:stable$' "$SKOPEO_CALL_LOG"
+  run grep -qE '^copy .* docker://[^ ]+:testing$' "$SKOPEO_CALL_LOG"
+  [ "$status" -eq 1 ]
 }
 
 # ── force-compression flag ────────────────────────────────────────────────────
