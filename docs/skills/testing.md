@@ -68,7 +68,7 @@ plus a zero-required-input interface that must keep passing. See
 | `detect-changes` image_flavors shell logic | `tests/bats/test_detect_changes.bats` (8 tests) |
 | `push-image` push/retry/alias shell logic | `tests/bats/test_push_image.bats` (16 tests) |
 | `sign-and-publish` keyless/key validation + SBOM attach/cache/path guards | `tests/bats/test_sign_and_publish.bats` (19 tests) |
-| `setup-runner` native-overlay setup & podman source selection | `tests/bats/test_setup_runner.bats` (16 tests) |
+| `setup-runner` native-overlay setup & podman source selection | `tests/bats/test_setup_runner.bats` (16 tests), native-overlay copies kept in sync with the action by `tests/test_inline_step_copies_sync.py` |
 | `chunka` config temp-file creation + `fs.protected_regular` drift guard | `tests/bats/test_chunka.bats` (4 tests) |
 | `chunka` chunkah pull retry loop (must fail closed, not fall through on the last attempt) | `tests/bats/test_chunka_retry.bats` (6 tests) |
 | `create-release` SBOM validation, previous-SBOM fetch, tag parsing, card-rendered gating, asset list | `tests/bats/test_create_release.bats` (27 tests), kept in sync with the action by `tests/test_create_release_bats_sync.py` |
