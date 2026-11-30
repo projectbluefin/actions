@@ -239,7 +239,7 @@ jobs:
           # -s keeps the DCO check green on the consumer repo's merge-queue gate.
           git commit -s -m "chore(cadence): update pkg interval classifications"
           git push --force origin "$BRANCH"
-          if ! gh pr list --repo "${{ inputs.repo }}" --head "$BRANCH" --base "$TARGET_BRANCH" --state open --json number -q '.[0].number' | grep -q '^[0-9]'; then
+          if ! gh pr list --repo "${{ inputs.repo }}" --head "$BRANCH" --base "$TARGET_BRANCH" --state open --json number,isCrossRepository -q '[.[] | select(.isCrossRepository | not)][0].number // empty' | grep -q '^[0-9]'; then
             gh pr create \
               --repo "${{ inputs.repo }}" \
               --base "$TARGET_BRANCH" \
