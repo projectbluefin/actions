@@ -13,6 +13,7 @@ digest is removed before hashing; any other edit fails.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -213,7 +214,17 @@ def test_fork_pull_requests_never_run_the_job(job):
 def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-        cwd=cwd, check=True, capture_output=True, text=True, timeout=30,
+        cwd=cwd,
+        # No host Git config, hooks or GIT_* variables may reach the scratch repos.
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(cwd),
+            "GIT_CONFIG_NOSYSTEM": "1",
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
     ).stdout.strip()
 
 
