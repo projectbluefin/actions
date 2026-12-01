@@ -37,7 +37,6 @@ rules:
       - reusable-vulnerability-scan.yml:80
       - reusable-vulnerability-scan.yml:88
       - reusable-vulnerability-scan.yml:94
-      - reusable-vulnerability-scan.yml:137
 
   excessive-permissions:
     ignore:
