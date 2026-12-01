@@ -715,6 +715,10 @@ gh pr list --repo "$REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --state open 
 Without this filter, an external contributor can open a fork PR with the same head branch name
 and either hijack the upsert/auto-merge target or suppress creation of the real automated PR.
 
+Branch names are also reused over time: Renovate opens its next PR from the branch name its last
+PR merged from. Before deleting a branch because its PR merged, check that its tip is still that
+PR's head commit and that no open PR uses it.
+
 ### gh api failure output goes to stdout — capture defensively
 
 `gh api` on a failed request (HTTP 404/500) prints the API error body to **stdout**
