@@ -11,7 +11,8 @@
 #   - Explicit default tag when DEFAULT_TAG_INPUT is set
 #   - Empty TAGS → error exit
 #   - Successful push → digest written to GITHUB_OUTPUT
-#   - Retry: push fails first attempt, succeeds on second
+#   - Digest taken from buildah --digestfile, never from the mutable tag
+#   - Retry: digest file empty first attempt, valid on second
 #   - Exhausted retries (MAX_ATTEMPTS=1, push always fails) → exit 1
 #   - Alias tags: skopeo copy called for non-default tags
 #   - Single tag: no skopeo copy call
@@ -50,14 +51,17 @@ while true; do
     --compression-level 3 \
     ${FC_FLAG:+${FC_FLAG}} \
     --retry 5 --retry-delay 30s \
+    --digestfile "${DIGEST_FILE}" \
     "${IMAGE_NAME}:${DEFAULT_TAG}" \
     "${REGISTRY_LOWER}/${IMAGE_NAME}:${DEFAULT_TAG}"
 
-  skopeo inspect --no-tags \
-    "docker://${REGISTRY_LOWER}/${IMAGE_NAME}:${DEFAULT_TAG}" \
-    | jq -r '"'"'.Digest'"'"' > "${DIGEST_FILE}"
+  # The digest comes from the push itself, never from reading the
+  # mutable tag back: a stale registry read would return the
+  # digest of the previous image and the wrong image would be signed.
+  # buildah ran as root, so hand the digest file to the runner user.
+  sudo chown "$(id -u):$(id -g)" "${DIGEST_FILE}"
 
-  if [[ -s "${DIGEST_FILE}" ]] && [[ $(<"${DIGEST_FILE}") != "null" ]]; then
+  if [[ -s "${DIGEST_FILE}" ]] && [[ $(<"${DIGEST_FILE}") == sha256:* ]]; then
     break
   fi
 
@@ -75,11 +79,26 @@ echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 for tag in "${TAG_ARRAY[@]}"; do
   if [[ "${tag}" != "${DEFAULT_TAG}" ]]; then
     skopeo copy \
-      "docker://${REGISTRY_LOWER}/${IMAGE_NAME}:${DEFAULT_TAG}" \
+      "docker://${REGISTRY_LOWER}/${IMAGE_NAME}@${DIGEST}" \
       "docker://${REGISTRY_LOWER}/${IMAGE_NAME}:${tag}"
   fi
 done
 '
+
+# Mock buildah that records its args (when BUILDAH_CALL_LOG is set) and writes
+# PUSHED_DIGEST to the --digestfile path.
+write_buildah_mock() {
+  cat > "${MOCK_DIR}/buildah" << 'EOF'
+#!/usr/bin/env bash
+[[ -n "${BUILDAH_CALL_LOG:-}" ]] && echo "$@" >> "${BUILDAH_CALL_LOG}"
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--digestfile" ]]; then printf '%s' "${PUSHED_DIGEST:-}" > "$2"; fi
+  shift
+done
+exit 0
+EOF
+  chmod +x "${MOCK_DIR}/buildah"
+}
 
 setup() {
   TEST_TMP=$(mktemp -d)
@@ -104,12 +123,10 @@ exit 0
 EOF
   chmod +x "${MOCK_DIR}/sleep"
 
-  # Default mock buildah: success, writes nothing (digest comes from skopeo)
-  cat > "${MOCK_DIR}/buildah" << 'EOF'
-#!/usr/bin/env bash
-exit 0
-EOF
-  chmod +x "${MOCK_DIR}/buildah"
+  # Default mock buildah: success; writes PUSHED_DIGEST to --digestfile like
+  # the real push does (an empty PUSHED_DIGEST leaves the file empty).
+  export PUSHED_DIGEST="sha256:abc123def456deadbeef"
+  write_buildah_mock
 
   # Default mock skopeo: returns valid digest JSON for inspect; no-op for copy
   cat > "${MOCK_DIR}/skopeo" << 'EOF'
@@ -177,12 +194,7 @@ run_push() {
   export DEFAULT_TAG_INPUT=""
 
   # Capture which tag buildah was called with
-  cat > "${MOCK_DIR}/buildah" << EOF
-#!/usr/bin/env bash
-echo "\$@" >> "${BUILDAH_CALL_LOG}"
-exit 0
-EOF
-  chmod +x "${MOCK_DIR}/buildah"
+  write_buildah_mock
 
   run_push
   [ "$status" -eq 0 ]
@@ -193,12 +205,7 @@ EOF
   export TAGS="testing stable"
   export DEFAULT_TAG_INPUT="stable"
 
-  cat > "${MOCK_DIR}/buildah" << EOF
-#!/usr/bin/env bash
-echo "\$@" >> "${BUILDAH_CALL_LOG}"
-exit 0
-EOF
-  chmod +x "${MOCK_DIR}/buildah"
+  write_buildah_mock
 
   run_push
   [ "$status" -eq 0 ]
@@ -221,12 +228,7 @@ EOF
 }
 
 @test "buildah push called with --authfile argument" {
-  cat > "${MOCK_DIR}/buildah" << EOF
-#!/usr/bin/env bash
-echo "\$@" >> "${BUILDAH_CALL_LOG}"
-exit 0
-EOF
-  chmod +x "${MOCK_DIR}/buildah"
+  write_buildah_mock
 
   run_push
   [ "$status" -eq 0 ]
@@ -235,12 +237,7 @@ EOF
 
 @test "buildah push called with correct registry path" {
   export GITHUB_REPOSITORY_OWNER="projectbluefin"
-  cat > "${MOCK_DIR}/buildah" << EOF
-#!/usr/bin/env bash
-echo "\$@" >> "${BUILDAH_CALL_LOG}"
-exit 0
-EOF
-  chmod +x "${MOCK_DIR}/buildah"
+  write_buildah_mock
 
   run_push
   [ "$status" -eq 0 ]
@@ -249,21 +246,48 @@ EOF
 
 # ── Retry logic ───────────────────────────────────────────────────────────────
 
-@test "push retries after skopeo returns empty digest" {
-  CALL_COUNT=0
-  # First skopeo call returns null digest; second returns valid digest
+@test "push retries after buildah writes an empty digest file" {
+  cat > "${MOCK_DIR}/buildah" << EOF
+#!/usr/bin/env bash
+COUNT_FILE="${TEST_TMP}/buildah_count"
+n=\$(cat "\$COUNT_FILE" 2>/dev/null || echo 0)
+n=\$((n + 1))
+echo "\$n" > "\$COUNT_FILE"
+while [[ \$# -gt 0 ]]; do
+  if [[ "\$1" == "--digestfile" ]]; then
+    if [[ \$n -lt 2 ]]; then : > "\$2"; else printf 'sha256:retried-ok' > "\$2"; fi
+  fi
+  shift
+done
+exit 0
+EOF
+  chmod +x "${MOCK_DIR}/buildah"
+
+  run_push
+  [ "$status" -eq 0 ]
+  [ "$(get_output digest)" = "sha256:retried-ok" ]
+}
+
+@test "push fails after MAX_ATTEMPTS exhausted when digest file stays empty" {
+  export MAX_ATTEMPTS="2"
+  export PUSHED_DIGEST=""
+  write_buildah_mock
+
+  run_push
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Push failed after"* ]]
+}
+
+@test "digest comes from the push, not from a stale registry read of the tag" {
+  export TAGS="testing stable"
+  export PUSHED_DIGEST="sha256:newpushed"
+  write_buildah_mock
+  # Registry still reports the previous image for the tag.
   cat > "${MOCK_DIR}/skopeo" << EOF
 #!/usr/bin/env bash
+echo "\$@" >> "${SKOPEO_CALL_LOG}"
 if [[ "\$1" == "inspect" ]]; then
-  COUNT_FILE="${TEST_TMP}/skopeo_count"
-  n=\$(cat "\$COUNT_FILE" 2>/dev/null || echo 0)
-  n=\$((n + 1))
-  echo "\$n" > "\$COUNT_FILE"
-  if [[ \$n -lt 2 ]]; then
-    echo '{"Digest":"null"}'
-  else
-    echo '{"Digest":"sha256:retried-ok"}'
-  fi
+  echo '{"Digest":"sha256:oldstale"}'
 fi
 exit 0
 EOF
@@ -271,24 +295,10 @@ EOF
 
   run_push
   [ "$status" -eq 0 ]
-  [ "$(get_output digest)" = "sha256:retried-ok" ]
-}
-
-@test "push fails after MAX_ATTEMPTS exhausted" {
-  export MAX_ATTEMPTS="2"
-  # buildah always succeeds but skopeo always returns null digest
-  cat > "${MOCK_DIR}/skopeo" << 'EOF'
-#!/usr/bin/env bash
-if [[ "$1" == "inspect" ]]; then
-  echo '{"Digest":"null"}'
-fi
-exit 0
-EOF
-  chmod +x "${MOCK_DIR}/skopeo"
-
-  run_push
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"Push failed after"* ]]
+  [ "$(get_output digest)" = "sha256:newpushed" ]
+  ! grep -q '^inspect' "$SKOPEO_CALL_LOG"
+  grep -q 'copy docker://ghcr.io/projectbluefin/my-image@sha256:newpushed docker://ghcr.io/projectbluefin/my-image:stable' "$SKOPEO_CALL_LOG"
+  ! grep -q 'oldstale' "$SKOPEO_CALL_LOG"
 }
 
 @test "push fails immediately when buildah exits nonzero and MAX_ATTEMPTS=1" {
@@ -370,12 +380,7 @@ EOF
 
 @test "FORCE_COMPRESSION=true passes --force-compression to buildah" {
   export FORCE_COMPRESSION="true"
-  cat > "${MOCK_DIR}/buildah" << EOF
-#!/usr/bin/env bash
-echo "\$@" >> "${BUILDAH_CALL_LOG}"
-exit 0
-EOF
-  chmod +x "${MOCK_DIR}/buildah"
+  write_buildah_mock
 
   run_push
   [ "$status" -eq 0 ]
@@ -384,12 +389,7 @@ EOF
 
 @test "FORCE_COMPRESSION=false omits --force-compression from buildah" {
   export FORCE_COMPRESSION="false"
-  cat > "${MOCK_DIR}/buildah" << EOF
-#!/usr/bin/env bash
-echo "\$@" >> "${BUILDAH_CALL_LOG}"
-exit 0
-EOF
-  chmod +x "${MOCK_DIR}/buildah"
+  write_buildah_mock
 
   run_push
   [ "$status" -eq 0 ]
