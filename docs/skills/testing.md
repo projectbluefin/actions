@@ -84,6 +84,12 @@ The Node suite runs in the `node` job in `unit-tests.yml`:
 node --test tests/node/*.test.mjs
 ```
 
+When a behavior lives in an inline `github-script` block, test the block itself rather than a
+copy of it: read the workflow file, slice out the text after the step's `script: |` marker, and
+compile it with `AsyncFunction`, passing stubbed `github`, `context` and `core` objects.
+`tests/node/prune_merged_branches.test.mjs` is the working example. Reading the shipped script
+means an edit to the step cannot pass with the tests still asserting the old logic.
+
 The bats suite runs in the `bats` job in `unit-tests.yml`. Run locally:
 
 CI installs bats from `.github/tools/bats/package-lock.json` with
