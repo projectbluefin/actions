@@ -85,7 +85,7 @@ Applies to any repository in the org, not just `projectbluefin/actions`.
 
 | Excuse | Reality |
 |---|---|
-| "The title has a `[CI]` prefix, nobody else uses it." | Titles are free text. A stranger typed the same prefix in the reported incident; two matches failed the whole alert run. |
+| "The title has a `[CI]` prefix, nobody else uses it." | Titles are free text. With one stranger's issue and one bot issue under the same title, the old filter refuses both and the alert step fails (#812). |
 | "The bot's issue is always first / newest." | Ordering is not a security control. The REST list interleaves issues and PRs by creation date, and a stranger can open theirs earlier. |
 | "Matching on the author would break existing issues opened by a person." | That is true and intended for issues automation owns. If a human legitimately opened the alert issue, configure `author:` to that account only when you also trust them to keep editing it — otherwise let the automation create its own. |
 | "Closing is harmless, so only create/edit needs the filter." | The close step also selects by the same lookup. A stranger's issue would be closed (or kept open) by the bot, and the real alert stays open. |
