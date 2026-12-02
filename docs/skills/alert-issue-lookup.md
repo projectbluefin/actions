@@ -75,10 +75,26 @@ Applies to any repository in the org, not just `projectbluefin/actions`.
    same title still fail the step. That is deliberate: guessing which one the
    alert owns would edit the wrong thread. Do not "fix" it by taking the first
    match.
-5. Verify with the bats suite:
+5. Apply the same creator check to inline `actions/github-script` or Node
+   lookups that select a sticky comment by an HTML marker (such as
+   `<!-- release-status-marker -->`) or an alert issue by exact title:
+
+   ```js
+   const existing = comments.find(
+     (comment) =>
+       comment.user?.login === 'github-actions[bot]'
+       && comment.body
+       && comment.body.includes(marker),
+   );
+   ```
+
+   For `github.rest.issues.listForRepo`, paginate with `github.paginate` and
+   require `!issue.pull_request && issue.user?.login === 'github-actions[bot]' && issue.title === title`.
+6. Verify with the bats and Node suites:
 
    ```bash
    bats tests/bats/test_find_alert_issue.bats
+   node --test tests/node/design_enforcement.test.mjs tests/node/workflow_author_lookup.test.mjs
    ```
 
 ## Common Rationalizations
@@ -110,6 +126,9 @@ Applies to any repository in the org, not just `projectbluefin/actions`.
   matches, a custom author, prefix/regex titles, an empty author, pagination,
   a newline in the title or author, the state passed to the API, and a failed
   API call failing the step instead of reporting no issue.
+- `node --test tests/node/design_enforcement.test.mjs tests/node/workflow_author_lookup.test.mjs`
+  passes; it executes the real `actions/github-script` workflow steps and the
+  `design-enforcement` action against outsider-authored comments and issues.
 - In the caller, the step consumes `steps.<id>.outputs.issue_number` and the
   create path is exercised by a title that does not exist yet.
 - Run `python3 -m pytest tests/test_action_inventory_drift.py` after adding or
