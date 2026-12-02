@@ -486,6 +486,21 @@ A daily `renovate-automerge-wiring.yml` check used to assert `allow_auto_merge` 
 
 Renovate keeps SHA pins current **for third-party actions in this repo**. Consumers don’t see the updates until a maintainer advances the `@v1` tag. See the `@v1` runbook in AGENTS.md for the exact commands.
 
+### Branch names are reused — a merged PR does not finish a branch
+
+Renovate opens its next PR from the same branch name its previous PR merged from, and a person can
+keep pushing to a branch after a first PR from it merged. Any clean-up that deletes branches must
+therefore ask three questions before deleting, not one:
+
+- Was a PR from this branch merged?
+- Does any **open** PR use it as its head?
+- Is the branch tip still the head commit that merged PR saw?
+
+`prune-merged-branches.yml` answers all three. Deleting on the merged PR alone leaves an open PR
+with no head (Renovate's next update stops being mergeable) or throws away commits that exist
+nowhere else. The same rule applies to any future branch-deletion automation, and the queries are
+`pulls.list` with `state: 'open'` / `state: 'closed'` plus `head: '<owner>:<branch>'`.
+
 ### Troubleshooting
 
 | Symptom | Cause | Fix |

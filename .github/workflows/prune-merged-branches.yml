@@ -29,6 +29,7 @@ jobs:
 
             let deleted = 0;
             let skipped = 0;
+            let kept = 0;
 
             for (const branch of branches) {
               const name = branch.name;
@@ -52,6 +53,34 @@ jobs:
                 continue;
               }
 
+              // Branch names are reused. Renovate opens its next PR from the
+              // branch name its last PR merged from, and people keep pushing to
+              // a branch after a first PR from it merged, so "merged once" does
+              // not mean "finished". Deleting a live branch leaves its open PR
+              // with no head, or throws away commits that exist nowhere else.
+
+              // Keep the branch while an open PR uses it as its head...
+              const { data: openPrs } = await github.rest.pulls.list({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                state: 'open',
+                head: `${context.repo.owner}:${name}`,
+                per_page: 1,
+              });
+
+              if (openPrs.length > 0) {
+                core.info(`Kept branch: ${name} (open PR #${openPrs[0].number} still uses it)`);
+                kept++;
+                continue;
+              }
+
+              // ...and while its tip is no longer the commit that merged PR saw.
+              if (merged.head.sha !== branch.commit.sha) {
+                core.info(`Kept branch: ${name} (tip moved since PR #${merged.number} merged)`);
+                kept++;
+                continue;
+              }
+
               try {
                 await github.rest.git.deleteRef({
                   owner: context.repo.owner,
@@ -65,4 +94,4 @@ jobs:
               }
             }
 
-            core.info(`Done — deleted: ${deleted}, skipped (no merged PR): ${skipped}`);
+            core.info(`Done — deleted: ${deleted}, skipped (no merged PR): ${skipped}, kept (still in use): ${kept}`);
