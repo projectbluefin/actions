@@ -68,12 +68,14 @@ Agent entry point for `projectbluefin/actions`. Load only the skill relevant to 
 | Debug a stuck or missing Environment approval gate | `docs/skills/factory-operations.md` → "Troubleshooting" |
 | Understand dakota-specific action adoption | `docs/skills/consumer-guide/upgrade-and-migration.md` → "Dakota" |
 | Wire migration testing across registries | `docs/skills/consumer-guide/upgrade-and-migration.md` → "Migration test" |
+| Find the alert issue a workflow opened without trusting a title a stranger can type | `docs/skills/alert-issue-lookup.md` |
 
 ## Full Skill Index
 
 | Skill | Covers |
 |---|---|
 | [`testing.md`](skills/testing.md) | pytest setup, coverage baseline (60%), uncovered lines, threshold rules |
+| [`alert-issue-lookup.md`](skills/alert-issue-lookup.md) | Alert issue lookup by exact title and creator, shared `find-alert-issue` action, migrating off title-only matches |
 | [`composite-actions.md`](skills/composite-actions.md) | Authoring conventions, action catalog, rollout strategy, CI-fix-first workflow, known workarounds |
 | [`composite-actions/action-reference.md`](skills/composite-actions/action-reference.md) | Full action-by-action reference for all bootc-build composite actions |
 | [`composite-actions/reusable-workflow.md`](skills/composite-actions/reusable-workflow.md) | reusable-build.yml and reusable-release.yml details, cross-repo refs, digest shape |
