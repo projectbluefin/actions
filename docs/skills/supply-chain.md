@@ -43,16 +43,18 @@ same commit on every version update.
 
 `bootc-build/chunka/Containerfile.splitter` is vendored from the chunkah project. The action
 references it by local path (`${{ github.action_path }}/Containerfile.splitter`) so no network
-fetch happens at build time. The expected SHA-256 is recorded in a comment in `action.yml`.
+fetch happens at build time. The expected SHA-256 is recorded as `CHUNKAH_SHA256` beside `CHUNKAH_VERSION` in `action.yml`.
 
 **Renovate tracking (fully automated):** `renovate.json` has a custom regex manager that watches
 `bootc-build/chunka/action.yml` and opens a PR when a new `quay.io/coreos/chunkah` digest/tag
 is available. The `.github/workflows/vendor-chunka-files.yml` workflow automatically downloads
-the matching `Containerfile.splitter` from the chunkah GitHub release, updates the SHA-256
-comment in `action.yml`, and commits both back to the Renovate branch. When CI passes, the PR
-automerges.
+the matching `Containerfile.splitter` from the chunkah GitHub release and verifies it against
+`CHUNKAH_SHA256` before committing it back to the Renovate branch. The workflow never calculates
+that checksum from the download and fails closed when it is missing or does not match.
 
-**No manual steps are required for routine chunkah upgrades.**
+**One manual step per chunkah upgrade:** a reviewer must set `CHUNKAH_SHA256` in `action.yml` to
+the checksum for the new release, taken from independently reviewed upstream provenance, before
+the vendor job can pass.
 
 ### Hardening the vendor workflow — the version it reads is attacker-controlled
 
@@ -159,6 +161,36 @@ curl -s "https://quay.io/v2/coreos/chunkah/manifests/v0.6.0" \
   -H "Accept: application/vnd.oci.image.index.v1+json" | jq '.manifests[] | {platform, digest}'
 # If your pinned SHA matches one of these platform entries, you have a platform digest — fix it.
 ```
+
+---
+
+## Pattern: run large CLI tools from their digest-pinned image, not `npm install -g`
+
+A CI step that runs a published CLI with a deep dependency tree (e.g. `renovate-config-validator`)
+must not install it with `npm install -g <pkg>@<version>`: only the top-level package version is
+fixed, every transitive package resolves unverified on each run, and OpenSSF Scorecard flags it
+under Pinned-Dependencies. When the upstream project ships an official image, run the tool from
+that image as a `docker://` step pinned to the manifest index digest:
+
+```yaml
+- uses: docker://ghcr.io/renovatebot/renovate:<version>@sha256:<index-digest>
+  with:
+    args: renovate-config-validator --strict
+```
+
+- Renovate's `github-actions` manager extracts `uses: docker://` references (depType `docker`)
+  and keeps both the tag and the digest current; no custom regex manager is needed.
+- The step runs with the checked-out workspace as its working directory, so reusable workflows
+  need no second checkout of this repo.
+- Keep the image's own entrypoint and pass the binary in `args` when the entrypoint dispatches on
+  `$1` (Renovate's `renovate-entrypoint.sh` does). Confirm with
+  `skopeo inspect --config docker://<image> | jq .config.Entrypoint`.
+- The step runs as the image's default user (not the runner user): it can read the workspace but
+  must not need to write to it or to `$HOME`. Reproduce locally before relying on it:
+  `podman run --rm -w /github/workspace -v "$PWD:/github/workspace" <image@digest> <args>`.
+
+For small Python or Node tools without an official image, commit a hash-locked lockfile instead
+(see `docs/skills/testing.md` → "Hash-locked Python requirements").
 
 ---
 
