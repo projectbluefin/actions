@@ -491,11 +491,12 @@ Inputs:
 | `severity-threshold` | `CRITICAL` | Report vulnerabilities at this severity and above |
 | `exit-code` | `0` | Deprecated compatibility input; the action always exits `0` |
 | `ignore-unfixed` | `true` | Skip vulns with no available fix |
+| `ignore-file` | `""` | Optional workspace-relative Trivy ignore file; give each entry an expiry so it lapses unless re-reviewed (`CVE-ID exp:YYYY-MM-DD` in `.trivyignore`, `expired_at: YYYY-MM-DD` in `.trivyignore.yaml`). A missing file fails the scan closed |
 | `create-issue` | `false` | When `true`, file a GitHub issue if CRITICAL CVEs are detected |
 | `github-token` | required | Token for SARIF upload and fallback issue creation |
 | `gh-token` | `""` | Optional token override for `gh issue create` |
 
-In `reusable-build.yml`, `scan-image` stays report-only on every event, and `create-issue` is enabled only for non-PR runs in `projectbluefin/*` repos. The auto-issue step deduplicates per CVE ID by searching open issues before filing and only applies `priority/critical-urgent`, `area/security`, and `kind/bug` labels when those labels already exist in the caller repo. This preserves the org-wide prohibition on automated writes to `ublue-os/*` while still auto-filing actionable CVE issues for Bluefin-managed images. The `scan-severity-threshold` workflow input lets callers override the reporting threshold (default: `CRITICAL`).
+In `reusable-build.yml`, `scan-image` stays report-only on every event, and `create-issue` is enabled only for non-PR runs in `projectbluefin/*` repos. The auto-issue step deduplicates per CVE ID by searching open issues before filing and only applies `priority/critical-urgent`, `area/security`, and `kind/bug` labels when those labels already exist in the caller repo. This preserves the org-wide prohibition on automated writes to `ublue-os/*` while still auto-filing actionable CVE issues for Bluefin-managed images. The `scan-severity-threshold` workflow input lets callers override the reporting threshold (default: `CRITICAL`), and `scan-ignore-file` passes a reviewed ignore file from the caller repo (default: none).
 
 **Permissions required:** the calling job needs `security-events: write` for SARIF upload. If `create-issue: true`, it also needs `issues: write`. Both are already set on the `build_container` job in `reusable-build.yml`.
 

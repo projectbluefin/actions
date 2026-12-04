@@ -20,6 +20,10 @@ inputs:
   ignore-unfixed:
     description: "Ignore vulnerabilities that have no available fix"
     default: "true"
+  ignore-file:
+    description: "Optional path, relative to the workspace, to a reviewed Trivy ignore file (.trivyignore, or a single .trivyignore.yaml). Give each entry an expiry so a suppression lapses unless re-reviewed: `CVE-ID exp:YYYY-MM-DD` in .trivyignore, or `expired_at: YYYY-MM-DD` in .trivyignore.yaml. Empty (default) keeps current behaviour. A path that does not exist fails the scan closed."
+    required: false
+    default: ""
   create-issue:
     description: "When true, create a GitHub issue if CRITICAL CVEs are detected."
     default: "false"
@@ -70,6 +74,7 @@ runs:
         severity: ${{ inputs.severity-threshold }}
         exit-code: '0'
         ignore-unfixed: ${{ inputs.ignore-unfixed }}
+        trivyignores: ${{ inputs.ignore-file }}
         vuln-type: os,library
         # Scan filesystem layers for exposed secrets (API keys, tokens, credentials)
         scanners: vuln,secret
@@ -90,6 +95,7 @@ runs:
         severity: ${{ inputs.severity-threshold }}
         exit-code: '0'
         ignore-unfixed: ${{ inputs.ignore-unfixed }}
+        trivyignores: ${{ inputs.ignore-file }}
         vuln-type: os,library
         scanners: vuln,secret
         image-config-scanners: secret
