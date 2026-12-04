@@ -21,7 +21,7 @@ inputs:
     description: "Ignore vulnerabilities that have no available fix"
     default: "true"
   ignore-file:
-    description: "Optional path, relative to the workspace, to a reviewed Trivy ignore file (.trivyignore, or a single .trivyignore.yaml). Entries may carry an exp:YYYY-MM-DD expiry so a suppression lapses unless re-reviewed. Empty (default) keeps current behaviour. A path that does not exist fails the scan closed."
+    description: "Optional path, relative to the workspace, to a reviewed Trivy ignore file (.trivyignore, or a single .trivyignore.yaml). Give each entry an expiry so a suppression lapses unless re-reviewed: `CVE-ID exp:YYYY-MM-DD` in .trivyignore, or `expired_at: YYYY-MM-DD` in .trivyignore.yaml. Empty (default) keeps current behaviour. A path that does not exist fails the scan closed."
     required: false
     default: ""
   create-issue:
