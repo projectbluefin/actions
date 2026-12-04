@@ -65,7 +65,8 @@ esac
     gh.chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output),
            "SOURCE_BRANCH": "testing", "TARGET_BRANCH": "main", "PROMOTION_BRANCH": "auto/promote-testing-to-main",
-           "SOURCE_SHA": source, "TARGET_SHA": target, "REPO": "example/repo", "CALLS": str(calls), "COMMENTS": str(comments)}
+           "SOURCE_SHA": source, "TARGET_SHA": target, "REPO": "example/repo", "CALLS": str(calls), "COMMENTS": str(comments),
+           "RUNNER_TEMP": str(tmp_path)}
     result = subprocess.run(["bash", "-c", compare["run"]], cwd=repo, env=env, capture_output=True, text=True, check=True)
     assert "target_ahead=true" in output.read_text()
     assert "sync_needed=false" in output.read_text()
@@ -82,3 +83,89 @@ esac
     subprocess.run(["bash", "-c", compare["run"]], cwd=repo, env=env, capture_output=True, text=True, check=True)
     assert "target_ahead=false" in output.read_text()
     assert "sync_needed=true" in output.read_text()
+
+
+def _repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "testing")
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "core.hooksPath", str(tmp_path / "no-hooks"))
+    (repo / "file").write_text("base\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "branch", "main")
+    return repo
+
+
+def _commit(repo, branch, name, text, message):
+    git(repo, "checkout", "-q", branch)
+    (repo / name).write_text(text)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def _squash_promote(repo, source):
+    """What the squash promotion leaves on the target: one commit, the source's tree."""
+    parent = git(repo, "rev-parse", "main")
+    squash = git(repo, "commit-tree", f"{source}^{{tree}}", "-p", parent, "-m", "chore: promote testing to main")
+    git(repo, "update-ref", "refs/heads/main", squash)
+    return squash
+
+
+def _compare(tmp_path, repo, source, target):
+    git(repo, "update-ref", "refs/remotes/origin/testing", source)
+    git(repo, "update-ref", "refs/remotes/origin/main", target)
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    compare = next(s for s in workflow["jobs"]["promote"]["steps"] if s.get("id") == "compare")
+    output = tmp_path / "output"
+    output.write_text("")
+    env = {**os.environ, "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(tmp_path),
+           "SOURCE_BRANCH": "testing", "TARGET_BRANCH": "main"}
+    subprocess.run(["bash", "-c", compare["run"]], cwd=repo, env=env, capture_output=True, text=True, check=True)
+    listed = tmp_path / "promotion-target-only.txt"
+    return output.read_text(), listed.read_text() if listed.exists() else ""
+
+
+def test_squash_promotions_on_the_target_are_not_divergence(tmp_path):
+    # finpilot's model (#791 review): stable keeps every squash commit and is
+    # never merged back into main, so the target is never an ancestor of the
+    # source. A squash commit carries a tree the source had, so it reverts
+    # nothing; promotion must continue.
+    repo = _repo(tmp_path)
+    first = _commit(repo, "testing", "a", "a\n", "source change a")
+    _squash_promote(repo, first)
+    second = _commit(repo, "testing", "b", "b\n", "source change b")
+    out, listed = _compare(tmp_path, repo, second, git(repo, "rev-parse", "main"))
+    assert "target_ahead=false" in out
+    assert "sync_needed=true" in out
+    assert listed == ""
+
+
+def test_a_direct_target_commit_after_a_squash_is_divergence(tmp_path):
+    repo = _repo(tmp_path)
+    first = _commit(repo, "testing", "a", "a\n", "source change a")
+    _squash_promote(repo, first)
+    hotfix = _commit(repo, "main", "hotfix", "fix\n", "hotfix straight to main")
+    second = _commit(repo, "testing", "b", "b\n", "source change b")
+    out, listed = _compare(tmp_path, repo, second, hotfix)
+    assert "target_ahead=true" in out
+    assert "sync_needed=false" in out
+    # Only the commit the promotion would revert, not the squash before it.
+    assert "hotfix straight to main" in listed
+    assert "chore: promote" not in listed
+
+
+def test_a_target_fix_the_source_already_has_is_not_divergence(tmp_path):
+    repo = _repo(tmp_path)
+    first = _commit(repo, "testing", "a", "a\n", "source change a")
+    _squash_promote(repo, first)
+    hotfix = _commit(repo, "main", "hotfix", "fix\n", "hotfix straight to main")
+    git(repo, "checkout", "-q", "testing")
+    git(repo, "cherry-pick", hotfix)
+    second = git(repo, "rev-parse", "HEAD")
+    out, listed = _compare(tmp_path, repo, second, hotfix)
+    assert "target_ahead=false" in out
+    assert listed == ""

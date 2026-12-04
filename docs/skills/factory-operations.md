@@ -105,12 +105,16 @@ The reusable workflow first builds the squash PR and runs the release gate. Its
 Cosign or E2E failure therefore cannot race with queue enrollment. Do not move
 enrollment back into the PR-construction job.
 
-The squash promotion replaces the target tree with the source tree. Before
-building or enrolling a promotion, require the target commit to be an ancestor
-of the source, even when their trees match. Otherwise target-only commits can
-be silently reverted. The workflow warns, withdraws existing automatic
-enrollment, and posts one warning per source/target SHA pair; the source must
-catch up through its normal sync before promotion resumes.
+The squash promotion replaces the target tree with the source tree, so any
+work that is only on the target would be silently reverted. Ancestry cannot
+tell: every squash promotion leaves a commit on the target that the source
+never contains, and finpilot never merges stable back into main. Instead the
+compare step walks the target back to the newest commit whose tree the source
+had (the last clean promotion, or Utah's main-to-testing sync point) and checks
+the commits after it with `git cherry`: a commit whose patch the source lacks
+would be reverted. Then the workflow refuses to build, withdraws existing
+automatic enrollment, warns, and posts one comment per source/target SHA pair
+listing just those commits; promotion resumes once the source contains them.
 
 `enablePullRequestAutoMerge` is blocked when the target branch has a merge queue
 ruleset. `use_merge_queue: true` selects `enqueuePullRequest`; it does not decide
