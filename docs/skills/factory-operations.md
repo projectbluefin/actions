@@ -493,6 +493,21 @@ A daily `renovate-automerge-wiring.yml` check used to assert `allow_auto_merge` 
 
 Renovate keeps SHA pins current **for third-party actions in this repo**. Consumers don’t see the updates until a maintainer advances the `@v1` tag. See the `@v1` runbook in AGENTS.md for the exact commands.
 
+### Branch names are reused — a merged PR does not finish a branch
+
+Renovate opens its next PR from the same branch name its previous PR merged from, and a person can
+keep pushing to a branch after a first PR from it merged. Any clean-up that deletes branches must
+therefore ask three questions before deleting, not one:
+
+- Was a PR from this branch merged?
+- Does any **open** PR use it as its head?
+- Is the branch tip still the head commit that merged PR saw?
+
+`prune-merged-branches.yml` answers all three. Deleting on the merged PR alone leaves an open PR
+with no head (Renovate's next update stops being mergeable) or throws away commits that exist
+nowhere else. The same rule applies to any future branch-deletion automation, and the queries are
+`pulls.list` with `state: 'open'` / `state: 'closed'` plus `head: '<owner>:<branch>'`.
+
 ### Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -668,18 +683,23 @@ When a promotion PR is enrolled in a merge queue, GitHub locks the head branch a
 any force-push or branch mutation with `GH006: Ref cannot be updated: A pull request using this branch as its head is in the merge queue and cannot be modified.` Subsequent workflow runs (e.g. daily cron, push to testing, or PR review triggers) must not attempt to rebuild or mutate the branch while it is queued.
 
 Before checkout or branch mutation, query GraphQL for an existing `mergeQueueEntry` on the
-open promotion PR. If a queue entry exists, emit an informative notice, set `promoted=false`,
-and exit 0 so the merge queue can progress undisturbed:
+open promotion PR. Both GraphQL `pullRequests(headRefName: ...)` and `gh pr list --head <branch>`
+match cross-repository fork PRs with the same branch name, so always request `isCrossRepository`,
+fetch enough nodes (`first: 20` rather than `first: 1`) to look past any fork PRs, and filter
+with `select(.isCrossRepository | not)` before taking `[0]`. If a same-repository queue entry
+exists, emit an informative notice, set `promoted=false`, and exit 0 so the merge queue can
+progress undisturbed:
 
 ```bash
 # shellcheck disable=SC2016  # GraphQL variables, not shell variables
 PR_DATA=$(gh api graphql \
   -f query='query($owner: String!, $repo: String!, $head: String!, $base: String!) {
     repository(owner: $owner, name: $repo) {
-      pullRequests(headRefName: $head, baseRefName: $base, states: OPEN, first: 1) {
+      pullRequests(headRefName: $head, baseRefName: $base, states: OPEN, first: 20) {
         nodes {
           id
           number
+          isCrossRepository
           url
           mergeQueueEntry {
             id
@@ -693,7 +713,7 @@ PR_DATA=$(gh api graphql \
   -F repo="$REPO_NAME" \
   -F head="$PROMOTION_BRANCH" \
   -F base="$TARGET_BRANCH" \
-  --jq '.data.repository.pullRequests.nodes[0] // empty' 2>/dev/null) || PR_DATA=""
+  --jq '[.data.repository.pullRequests.nodes[] | select(.isCrossRepository | not)][0] // empty' 2>/dev/null) || PR_DATA=""
 
 if [ -n "$PR_DATA" ]; then
   QUEUE_ENTRY_ID=$(echo "$PR_DATA" | jq -r '.mergeQueueEntry.id // empty' 2>/dev/null || echo "")
@@ -704,6 +724,18 @@ if [ -n "$PR_DATA" ]; then
   fi
 fi
 ```
+
+Apply the same `isCrossRepository` filter to every `gh pr list --head <branch>` lookup that
+upserts or deduplicates an automated PR:
+
+```bash
+gh pr list --repo "$REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --state open \
+  --json number,isCrossRepository \
+  --jq '[.[] | select(.isCrossRepository | not)][0].number // empty'
+```
+
+Without this filter, an external contributor can open a fork PR with the same head branch name
+and either hijack the upsert/auto-merge target or suppress creation of the real automated PR.
 
 ### gh api failure output goes to stdout — capture defensively
 
@@ -757,11 +789,12 @@ When provided, it uses a GitHub App token to bypass protected-branch push rules.
 `github.token` is used — which fails on protected branches.
 
 **Diverged target:** If the target branch has commits not in source (e.g. direct CI fixes on
-`main` while `testing` was being promoted), the workflow force-resets `target` to `source`
-instead of attempting a merge. This is safe because:
-- `main` only receives CI fixes that don't need cherry-picking
-- A failed merge leaves the pipeline broken indefinitely
-- Force-reset produces a clean, predictable state
+`main` while `testing` was being promoted), the workflow refuses by default and fails the run
+rather than discard those commits. A caller can opt in with `allow_force_reset: true`, in which
+case the workflow force-resets `target` to `source`, but only when the target is not the
+repository default branch. If the default branch cannot be resolved, it refuses instead.
+The `diverge` step carries `GH_TOKEN` so the `gh api` default-branch lookup works on events
+such as `schedule`, where the event payload has no repository default branch.
 
 ---
 

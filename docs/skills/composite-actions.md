@@ -265,6 +265,7 @@ Quick reference - for full details see [`composite-actions/action-reference.md`]
 | `render-gate-section` | Replace the gate checklist section of a promotion PR body in place |
 | `merge-label-guard` | Locate the fail-closed hold policy invoked immediately before merge/enrollment writes |
 | `check-token-health` | Fail fast when a token is expired, revoked, or missing required scopes |
+| `find-alert-issue` | Find the alert issue a workflow opened by exact title and creator; refuses to pick between two trusted matches |
 
 ---
 

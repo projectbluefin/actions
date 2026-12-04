@@ -62,13 +62,14 @@ plus a zero-required-input interface that must keep passing. See
 |---|---|
 | `bootc-build/generate-tags/generate_tags.sh` | `tests/bats/test_generate_tags.bats` |
 | `actions/check-token-health/check_token_health.sh` | `tests/bats/test_check_token_health.bats` |
+| `actions/find-alert-issue/find_alert_issue.sh` | `tests/bats/test_find_alert_issue.bats` (13 tests) |
 | `scripts/resolve_digests.sh` | `tests/bats/test_resolve_digests.bats` (10 tests) |
 | `scripts/verify_signatures.sh` | `tests/bats/test_verify_signatures.bats` (15 tests) |
 | `scripts/release_gate.sh` | `tests/bats/test_release_gate.bats` |
 | `detect-changes` image_flavors shell logic | `tests/bats/test_detect_changes.bats` (8 tests) |
 | `push-image` push/retry/alias shell logic | `tests/bats/test_push_image.bats` (16 tests) |
 | `sign-and-publish` keyless/key validation + SBOM attach/cache/path guards | `tests/bats/test_sign_and_publish.bats` (19 tests) |
-| `setup-runner` native-overlay setup & podman source selection | `tests/bats/test_setup_runner.bats` (16 tests) |
+| `setup-runner` native-overlay setup & podman source selection | `tests/bats/test_setup_runner.bats` (16 tests), native-overlay copies kept in sync with the action by `tests/test_inline_step_copies_sync.py` |
 | `chunka` config temp-file creation + `fs.protected_regular` drift guard | `tests/bats/test_chunka.bats` (4 tests) |
 | `chunka` chunkah pull retry loop (must fail closed, not fall through on the last attempt) | `tests/bats/test_chunka_retry.bats` (6 tests) |
 | `create-release` SBOM validation, previous-SBOM fetch, tag parsing, card-rendered gating, asset list | `tests/bats/test_create_release.bats` (27 tests), kept in sync with the action by `tests/test_create_release_bats_sync.py` |
@@ -83,6 +84,12 @@ The Node suite runs in the `node` job in `unit-tests.yml`:
 ```bash
 node --test tests/node/*.test.mjs
 ```
+
+When a behavior lives in an inline `github-script` block, test the block itself rather than a
+copy of it: read the workflow file, slice out the text after the step's `script: |` marker, and
+compile it with `AsyncFunction`, passing stubbed `github`, `context` and `core` objects.
+`tests/node/prune_merged_branches.test.mjs` is the working example. Reading the shipped script
+means an edit to the step cannot pass with the tests still asserting the old logic.
 
 The bats suite runs in the `bats` job in `unit-tests.yml`. Run locally:
 
@@ -195,6 +202,16 @@ matching instead:
 [[ "$(<"$GITHUB_OUTPUT")" == *"bluefin|sha256:deadbeef"* ]]
 ```
 
+### Asserting that something is absent
+
+A bare `! command` fails a bats test only when it is the last command of the test. Bash leaves a
+command negated with `!` out of `set -e` and out of the ERR trap, and bats relies on both, so a line
+such as `! grep -q pattern "$FILE"` in the middle of a test passes whatever `grep` finds. Use `run`
+and check the status on the next line: `run grep -q pattern "$FILE"`, then `[ "$status" -eq 1 ]`.
+`grep` exits 1 for "no match" and 2 for an error such as a missing file, so `-eq 1` also fails the
+test when the file was never written. `tests/bats/test_setup_runner.bats` checks the storage
+configuration and the rootful podman call log this way.
+
 ### Testing shell logic embedded in action YAML
 
 Composite action steps often have non-trivial shell logic inline in `action.yml` with no
@@ -209,9 +226,8 @@ corresponding standalone script file. The canonical approach:
    parses the source and asserts the two agree — `tests/test_factory_health_classify_sync.py`
    does this for `tests/bats/test_factory_health_status.bats`, comparing the dedented block
    against `monitor_pipeline()` in `factory-health.yml` and cross-checking the thresholds the
-   bats `setup()` exports. Put that companion test in **pytest**, not bats, and make sure
-   `unit-tests.yml` lists the source file in its `paths` filter, so editing the source alone
-   is enough to run it.
+   bats `setup()` exports. Put that companion test in **pytest**, not bats: `unit-tests.yml` has no
+   `paths:` filter, so a pull request that edits the source alone already runs the pytest job.
 
 ```bash
 # In the bats file, at the top:

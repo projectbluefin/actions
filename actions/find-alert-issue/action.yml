@@ -1,0 +1,68 @@
+# Find Alert Issue — composite action
+#
+# Usage (inside a workflow_run alert job):
+#   - name: Check for existing alert issue
+#     id: find
+#     uses: projectbluefin/actions/actions/find-alert-issue@v1
+#     with:
+#       title: "[CI] ${{ github.event.workflow_run.name }} failed"
+#
+#   - name: Create or reopen alert issue
+#     env:
+#       EXISTING: ${{ steps.find.outputs.issue_number }}
+#     ...
+#
+# An issue title is caller-chosen data: anyone who can open an issue can type
+# it. Selecting the alert issue by title alone therefore lets an outsider
+# shadow the lookup — the step sees two matches (or only the stranger's) and
+# either fails or edits an issue the outsider still controls
+# (projectbluefin/actions#812). This action matches the exact title AND the
+# account that created the issue, and refuses to choose between several
+# issues created by the trusted account.
+#
+# The caller needs `issues: read` (the alert job already has `issues: write`).
+
+name: Find Alert Issue
+description: |
+  Finds the alert issue a workflow itself created, by exact title and creator.
+  Ignores issues opened by other accounts, and refuses to pick between
+  several matches created by the trusted account.
+
+inputs:
+  title:
+    description: 'Exact issue title to match'
+    required: true
+  author:
+    description: >-
+      Login that must have created the issue. Keep the default — the workflow
+      token's bot identity — unless the issue is intentionally opened by a
+      dedicated App or bot account. An empty value is rejected.
+    required: false
+    default: 'github-actions[bot]'
+  state:
+    description: 'Issue state filter passed to the REST issues endpoint: all, open or closed'
+    required: false
+    default: 'all'
+  token:
+    description: 'Token with issues:read on this repository (defaults to the workflow token)'
+    required: false
+    default: ''
+
+outputs:
+  issue_number:
+    description: 'Number of the matching alert issue; empty when none exists'
+    value: ${{ steps.find.outputs.issue_number }}
+
+runs:
+  using: composite
+  steps:
+    - name: Find alert issue
+      id: find
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token || github.token }}
+        GH_REPO: ${{ github.repository }}
+        TITLE: ${{ inputs.title }}
+        AUTHOR: ${{ inputs.author }}
+        STATE: ${{ inputs.state }}
+      run: bash "${{ github.action_path }}/find_alert_issue.sh"

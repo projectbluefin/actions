@@ -68,12 +68,14 @@ Agent entry point for `projectbluefin/actions`. Load only the skill relevant to 
 | Debug a stuck or missing Environment approval gate | `docs/skills/factory-operations.md` → "Troubleshooting" |
 | Understand dakota-specific action adoption | `docs/skills/consumer-guide/upgrade-and-migration.md` → "Dakota" |
 | Wire migration testing across registries | `docs/skills/consumer-guide/upgrade-and-migration.md` → "Migration test" |
+| Find the alert issue a workflow opened without trusting a title a stranger can type | `docs/skills/alert-issue-lookup.md` |
 
 ## Full Skill Index
 
 | Skill | Covers |
 |---|---|
 | [`testing.md`](skills/testing.md) | pytest setup, coverage baseline (60%), uncovered lines, threshold rules |
+| [`alert-issue-lookup.md`](skills/alert-issue-lookup.md) | Alert issue lookup by exact title and creator, shared `find-alert-issue` action, migrating off title-only matches |
 | [`composite-actions.md`](skills/composite-actions.md) | Authoring conventions, action catalog, rollout strategy, CI-fix-first workflow, known workarounds |
 | [`composite-actions/action-reference.md`](skills/composite-actions/action-reference.md) | Full action-by-action reference for all bootc-build composite actions |
 | [`composite-actions/reusable-workflow.md`](skills/composite-actions/reusable-workflow.md) | reusable-build.yml and reusable-release.yml details, cross-repo refs, digest shape |
@@ -116,12 +118,12 @@ Use`, `When NOT to Use`, `Core Process`, `Common Rationalizations`, `Red
 Flags`, `Verification`. Both the sections and the `Use when` trigger phrase in
 `description` are asserted by `tests/test_skill_spec_conformance.py`.
 
-**That assertion is not reachable from a docs-only change.** `unit-tests.yml`
-filters on `paths:` covering `scripts/**` and `tests/**` but not `docs/**`, so
-editing a skill file on its own schedules no pytest run — the check only fires
-when something else in the same PR drags the suite in. A non-conforming skill
-can therefore merge quietly today. Until that trigger gap is closed, run it
-yourself before opening a skill change:
+**That assertion runs on every pull request.** `unit-tests.yml` has no `paths:`
+filter — it runs on every push to `main`, on every pull request that targets
+`main`, and in the merge queue — so editing a skill file on its own already
+schedules the pytest job, and a non-conforming skill shows up as a failing
+`pytest` check on the PR. Run the check yourself as well when you want the
+answer before the round trip:
 
 ```bash
 python3 -m pytest tests/test_skill_spec_conformance.py
