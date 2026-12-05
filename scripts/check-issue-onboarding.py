@@ -16,7 +16,7 @@ from urllib.parse import unquote, urlsplit
 
 # Never import Python from the candidate checkout, including when invoked by path.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from scripts.issue_policy import protected_labels, validate_catalog
+from scripts.issue_policy import VERIFY_STAGES, lifecycle_mode, protected_labels, validate_catalog
 from scripts.prow_commands import validate_config
 
 try:
@@ -31,6 +31,10 @@ EVENTS = {
     "issues": {"opened", "reopened", "edited", "labeled", "unlabeled", "assigned", "unassigned", "closed"},
     "issue_comment": {"created"},
     "pull_request_target": {"opened", "reopened", "ready_for_review", "labeled", "unlabeled", "closed"},
+}
+VERIFY_EVENTS = {
+    "issues": {"reopened", "edited", "labeled", "unlabeled"},
+    "issue_comment": {"created"},
 }
 
 
@@ -80,7 +84,10 @@ def on_events(workflow):
 
 def check_intake(forms, catalog):
     errors = []
+    verify_only = lifecycle_mode(catalog) == "verify-after-ship"
     if not forms:
+        if verify_only:
+            return [".github/ISSUE_TEMPLATE: add native issue forms"]
         return [".github/ISSUE_TEMPLATE: add native issue forms with a required Automation preference field"]
     bug_headings = []
     unmanaged = protected_labels(catalog)
@@ -90,45 +97,54 @@ def check_intake(forms, catalog):
         if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
             errors.append(f"{path}: labels must be a list of catalog label names")
             continue
-        kinds = [label for label in labels if label.startswith("kind/") and label.lower() not in unmanaged]
-        if len(kinds) != 1 or kinds[0] not in catalog["labels"]:
-            errors.append(f"{path}: select exactly one managed catalog kind/* label; intake cannot infer acceptance")
-        unknown = set(labels) - set(catalog["stages"]) - set(catalog["labels"])
-        forbidden = set(labels) & (set(catalog["retired_stages"]) | (set(catalog["stages"]) - {"needs-triage"}))
-        forbidden.update(label for label in labels if label.lower() in unmanaged)
-        if unknown or forbidden:
-            errors.append(f"{path}: remove unknown/legacy/approval, operational or delivery intake labels: {sorted(unknown | forbidden)}")
+        if verify_only:
+            forbidden = (set(labels) & VERIFY_STAGES) | {label for label in labels if label.lower() in unmanaged}
+            if forbidden:
+                errors.append(f"{path}: remove delivery or protected operational intake labels: {sorted(forbidden)}")
+        else:
+            kinds = [label for label in labels if label.startswith("kind/") and label.lower() not in unmanaged]
+            if len(kinds) != 1 or kinds[0] not in catalog["labels"]:
+                errors.append(f"{path}: select exactly one managed catalog kind/* label; intake cannot infer acceptance")
+            unknown = set(labels) - set(catalog["stages"]) - set(catalog["labels"])
+            forbidden = set(labels) & (set(catalog["retired_stages"]) | (set(catalog["stages"]) - {"needs-triage"}))
+            forbidden.update(label for label in labels if label.lower() in unmanaged)
+            if unknown or forbidden:
+                errors.append(f"{path}: remove unknown/legacy/approval, operational or delivery intake labels: {sorted(unknown | forbidden)}")
         body = form.get("body")
         if not isinstance(body, list) or any(not isinstance(field, dict) for field in body):
             errors.append(f"{path}: body must contain native form fields")
             continue
-        preferences = [field for field in body if isinstance(field.get("attributes"), dict)
-                       and str(field["attributes"].get("label", "")).strip().lower() == "automation preference"]
-        valid = len(preferences) == 1
-        if valid:
-            preference = preferences[0]
-            attributes = preference["attributes"]
-            options = attributes.get("options")
-            valid = (preference.get("type") == "dropdown"
-                     and isinstance(preference.get("validations"), dict)
-                     and preference["validations"].get("required") is True
-                     and isinstance(options, list) and all(isinstance(value, str) for value in options)
-                     and len(options) == 3 and set(options) == PREFERENCE_OPTIONS
-                     and attributes.get("multiple", False) is False
-                     and "default" not in attributes)
-        if not valid:
-            errors.append(f"{path}: require one single-choice Automation preference dropdown with Human interaction only, Machine analysis is welcome, No preference; no preselected default")
+        if not verify_only:
+            preferences = [field for field in body if isinstance(field.get("attributes"), dict)
+                           and str(field["attributes"].get("label", "")).strip().lower() == "automation preference"]
+            valid = len(preferences) == 1
+            if valid:
+                preference = preferences[0]
+                attributes = preference["attributes"]
+                options = attributes.get("options")
+                valid = (preference.get("type") == "dropdown"
+                         and isinstance(preference.get("validations"), dict)
+                         and preference["validations"].get("required") is True
+                         and isinstance(options, list) and all(isinstance(value, str) for value in options)
+                         and len(options) == 3 and set(options) == PREFERENCE_OPTIONS
+                         and attributes.get("multiple", False) is False
+                         and "default" not in attributes)
+            if not valid:
+                errors.append(f"{path}: require one single-choice Automation preference dropdown with Human interaction only, Machine analysis is welcome, No preference; no preselected default")
         headings = {str(field.get("attributes", {}).get("label", "")).strip().lower()
                     for field in body if isinstance(field.get("attributes", {}), dict)}
-        if "kind/bug" in labels:
+        form_type = str(form.get("type", "")).strip().lower()
+        if "kind/bug" in labels or (verify_only and form_type == "bug"):
             bug_headings.append((path, headings))
-        if "kind/feature" in labels:
+        if "kind/feature" in labels or (verify_only and form_type == "feature"):
             feature_headings.append((path, headings))
     if not bug_headings:
         errors.append(".github/ISSUE_TEMPLATE: provide a native kind/bug intake form")
     for field_type, forms_of_kind in (("bug_fields", bug_headings), ("feature_fields", feature_headings)):
         for path, headings in forms_of_kind:
             required = catalog.get(field_type, [])
+            if verify_only and not required:
+                continue
             missing = {name.lower() for name in required} - headings
             if not required or missing:
                 errors.append(f"{path}: catalog {field_type} do not match emitted headings: {sorted(missing)}")
@@ -178,7 +194,8 @@ def check_caller(path, workflow, catalog):
     events = on_events(workflow)
     if not isinstance(events, dict):
         return [f"{path}: lifecycle caller must declare typed events and explicit manual read-only defaults"]
-    for event, required in EVENTS.items():
+    required_events = VERIFY_EVENTS if lifecycle_mode(catalog) == "verify-after-ship" else EVENTS
+    for event, required in required_events.items():
         config = events.get(event)
         types = config.get("types", []) if isinstance(config, dict) else []
         if not isinstance(types, list) or any(not isinstance(value, str) for value in types) or not required <= set(types):
@@ -226,6 +243,7 @@ def competing_workflow(path, workflow, catalog):
     if not isinstance(jobs, dict):
         errors.append(f"{path}: jobs must be a mapping")
         return errors
+    verify_only = lifecycle_mode(catalog) == "verify-after-ship"
     for name, job in jobs.items():
         if not isinstance(job, dict):
             continue
@@ -233,14 +251,20 @@ def competing_workflow(path, workflow, catalog):
         references = [job.get("uses", "")]
         if isinstance(steps, list):
             references.extend(step.get("uses", "") for step in steps if isinstance(step, dict))
-        if any(isinstance(reference, str) and re.match(r"^cncf/prow-github-actions(?:@|/)", reference, re.I) for reference in references):
+        uses_broad_prow = any(
+            isinstance(reference, str) and re.match(r"^cncf/prow-github-actions(?:@|/)", reference, re.I)
+            for reference in references
+        )
+        if uses_broad_prow and not verify_only:
             errors.append(f"{path}: jobs.{name} runs broad Prow alongside the constrained lifecycle; remove the competing writer")
         executable = json.dumps(steps)
-        stage_names = set(catalog["stages"]) | set(catalog["retired_stages"])
+        stage_names = set(catalog["stages"]) | set(catalog.get("retired_stages", []))
         has_stage = any(label in executable for label in stage_names)
         mutations = re.search(r"add-label|remove-label|addLabels|removeLabels|issues\.addLabels|issues\.removeLabel|labeler|/labels|--method[ =]+(?:POST|PATCH|DELETE)", executable, re.I)
         if has_stage and mutations:
             errors.append(f"{path}: jobs.{name} independently mutates lifecycle stages; retain one shared stage writer")
+        if uses_broad_prow and verify_only and any(label in json.dumps(job.get("with", {})).lower() for label in VERIFY_STAGES):
+            errors.append(f"{path}: jobs.{name} references verify-after-ship labels in Prow; retain one writer per label")
         label_trigger = "event.label" in str(job.get("if", "")) or "ai-fix-requested" in text or "3-clanker-queue" in str(job.get("if", ""))
         dispatch = re.search(r"assign_copilot|assignCopilot|copilot-swe-agent|workflow_dispatch|createWorkflowDispatch|gh workflow run|/dispatches", executable + str(job.get("uses", "")), re.I)
         if label_trigger and dispatch:
@@ -269,12 +293,18 @@ def check_workspace(workspace, repository=None):
         return [*errors, f".github/issue-policy.json: {error}; correct the target-owned catalog, do not generate approvals"]
     if not catalog.get("main_ci_workflows"):
         errors.append(".github/issue-policy.json: declare native main_ci_workflows; deployed writes require actual current-main CI success")
-    prow = load(".github/prow.yaml")
-    if prow is not None:
-        try:
-            validate_config(catalog, prow)
-        except (ValueError, TypeError, AttributeError, KeyError) as error:
-            errors.append(f".github/prow.yaml: does not match prow_commands.expected_config(catalog): {error}")
+    if lifecycle_mode(catalog) == "verify-after-ship":
+        if os.path.lexists(workspace / ".github/prow.yaml"):
+            prow = load(".github/prow.yaml")
+            if prow is not None and any(label in json.dumps(prow).lower() for label in VERIFY_STAGES):
+                errors.append(".github/prow.yaml: do not configure awaiting-release or needs-verification in Prow; retain one writer per label")
+    else:
+        prow = load(".github/prow.yaml")
+        if prow is not None:
+            try:
+                validate_config(catalog, prow)
+            except (ValueError, TypeError, AttributeError, KeyError) as error:
+                errors.append(f".github/prow.yaml: does not match prow_commands.expected_config(catalog): {error}")
     chooser = load(".github/ISSUE_TEMPLATE/config.yml")
     if chooser is not None:
         errors.extend(check_delivery_documentation(workspace, chooser, catalog))

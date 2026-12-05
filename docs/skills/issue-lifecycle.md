@@ -29,6 +29,17 @@ repository-owned. Lifecycle acceptance is not assignment or merge permission.
    Supply `repository`, `display_name`, unique `comment_marker`,
    `delivery.type` (`image` or `release`), the five canonical `stages`, `labels`,
    `retired_stages`, `standing_issues`, and explicit `label_aliases`.
+   For repositories where upstream `cncf/prow-github-actions` owns triage and
+   kind labels (`triage/*`, `kind/*`, `area/*`, `priority/*`, `needs-triage`,
+   `needs-kind`, `hold`, `blocked`, `lgtm`, `approved`), set
+   `"mode": "verify-after-ship"` in `.github/issue-policy.json` and define only
+   the two verify-after-ship stages (`awaiting-release`, `needs-verification`)
+   with empty `labels`, `retired_stages`, and `label_aliases`. In this mode,
+   the lifecycle engine, label sync, and API writer never add, remove, or sync
+   any label outside `awaiting-release` and `needs-verification`; `prow-labels`
+   becomes a no-op so upstream Prow remains the sole slash-command handler; and
+   a `Still broken` reply removes `needs-verification` without adding
+   `needs-triage` or `needs-human`.
    `bug_fields` and `feature_fields` declare the repository's required form
    headings; application intake must not inherit another consumer's field names.
    Alias values are canonical `kind/*` or `area/*` names, or `null` for an
@@ -192,9 +203,15 @@ remain mandatory. Replace the preview interface with `@v1` after publication;
 production callers always use `reusable-issue-lifecycle.yml@v1`.
 
 The structural preflight rejects broad `cncf/prow-github-actions` reusable jobs
-and direct steps alongside the lifecycle caller. Keep the constrained
-`projectbluefin/actions/prow-labels` wrapper; its internal pinned upstream action
-does not grant a second consumer workflow broad label or merge authority.
+and direct steps alongside a full-mode lifecycle caller. For full-mode callers,
+keep the constrained `projectbluefin/actions/prow-labels` wrapper; its internal
+pinned upstream action does not grant a second consumer workflow broad label or
+merge authority. When the catalog sets `"mode": "verify-after-ship"`, the
+preflight accepts upstream `cncf/prow-github-actions` alongside the lifecycle
+caller because each writer owns disjoint labels; `.github/prow.yaml` is optional
+(and if present must not configure `awaiting-release` or `needs-verification`),
+and any workflow that independently mutates `awaiting-release` or
+`needs-verification` is still rejected.
 
 ## Common Rationalizations
 
