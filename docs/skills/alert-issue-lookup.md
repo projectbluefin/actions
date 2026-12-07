@@ -108,7 +108,8 @@ Applies to any repository in the org, not just `projectbluefin/actions`.
 - `bats tests/bats/test_find_alert_issue.bats` passes; it covers a stranger's
   issue listed first, a stranger-only title, a same-titled PR, two trusted
   matches, a custom author, prefix/regex titles, an empty author, pagination,
-  a newline in the title, and the state passed to the API.
+  a newline in the title or author, the state passed to the API, and a failed
+  API call failing the step instead of reporting no issue.
 - In the caller, the step consumes `steps.<id>.outputs.issue_number` and the
   create path is exercised by a title that does not exist yet.
 - Run `python3 -m pytest tests/test_action_inventory_drift.py` after adding or
