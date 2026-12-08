@@ -11,7 +11,8 @@
 #   - Squash branch is always rebuilt fresh from origin/target_branch — no staleness,
 #     no conflict drift, no "parent is stale" failures.
 #   - --auto replaces the 12-step mergeability-polling + GraphQL enqueue loop.
-#   - Refuse promotion when the target has commits absent from the source;
+#   - Refuse promotion when the target has changes since its last promoted state
+#     that the source lacks;
 #     withdraw existing automatic enrollment and warn until the source catches up.
 #
 # Branch model support — the squash branch name is derived ONCE from the inputs as
@@ -67,7 +68,8 @@ on:
       source_branch:
         description: >
           Branch to promote FROM. A squash PR is opened when trees differ,
-          unless target_branch has commits missing from this branch. In that
+          unless target_branch has changes, made after its last promotion, that
+          this branch lacks. In that
           case promotion waits for the source to catch up. Default: testing.
           Use main for repos with a separate production branch (e.g. finpilot).
         required: false
@@ -235,15 +237,26 @@ jobs:
           # source had (the last clean promotion, or the sync point); only the
           # commits after it can hold target-only work, and of those only the
           # ones whose patch the source lacks (git cherry) would be reverted.
+          # A rollback on the target (git revert of a promotion) also matches
+          # an older source tree, so keep walking while the older matched
+          # state came from source work the newer match lacks: the base then
+          # lands on the last forward promotion and git cherry lists the revert.
           target_only_file="${RUNNER_TEMP}/promotion-target-only.txt"
           : > "$target_only_file"
-          source_trees=$(git log --format=%T "$SOURCE_SHA" | sort -u)
-          base=""
+          declare -A source_commit
           while read -r commit tree; do
-            if grep -qxF "$tree" <<< "$source_trees"; then
-              base=$commit
+            source_commit[$tree]=${source_commit[$tree]:-$commit}
+          done < <(git log --format='%H %T' "$SOURCE_SHA")
+          base=""
+          base_source=""
+          while read -r commit tree; do
+            matched=${source_commit[$tree]:-}
+            [ -n "$matched" ] || continue
+            if [ -n "$base" ] && git merge-base --is-ancestor "$matched" "$base_source"; then
               break
             fi
+            base=$commit
+            base_source=$matched
           done < <(git log --first-parent --format='%H %T' "$TARGET_SHA")
           if [ -z "$base" ]; then
             # No state in common at all: nothing proves the promotion is safe.
