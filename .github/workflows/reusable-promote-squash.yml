@@ -257,10 +257,11 @@ jobs:
             PR_DATA=$(gh api graphql \
               -f query='query($owner: String!, $repo: String!, $head: String!, $base: String!) {
                 repository(owner: $owner, name: $repo) {
-                  pullRequests(headRefName: $head, baseRefName: $base, states: OPEN, first: 1) {
+                  pullRequests(headRefName: $head, baseRefName: $base, states: OPEN, first: 20) {
                     nodes {
                       id
                       number
+                      isCrossRepository
                       url
                       mergeQueueEntry {
                         id
@@ -274,7 +275,7 @@ jobs:
               -F repo="$REPO_NAME" \
               -F head="$PROMOTION_BRANCH" \
               -F base="$TARGET_BRANCH" \
-              --jq '.data.repository.pullRequests.nodes[0] // empty' 2>/dev/null) || PR_DATA=""
+              --jq '[.data.repository.pullRequests.nodes[] | select(.isCrossRepository | not)][0] // empty' 2>/dev/null) || PR_DATA=""
           fi
 
           if [ -n "$PR_DATA" ]; then
@@ -452,8 +453,8 @@ jobs:
             --base "$TARGET_BRANCH" \
             --head "$PROMOTION_BRANCH" \
             --state open \
-            --json number \
-            --jq '.[0].number // empty')
+            --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
 
           if [ -n "$PR_NUMBER" ]; then
             gh pr edit "$PR_NUMBER" \

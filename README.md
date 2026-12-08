@@ -47,6 +47,7 @@ For private vulnerability reporting, see [SECURITY.md](SECURITY.md).
 | [`.github/actions/render-gate-section`](.github/actions/render-gate-section/) | Replace the gate checklist section of a promotion PR body in place |
 | [`.github/actions/merge-label-guard`](.github/actions/merge-label-guard/) | Locate the fail-closed hold policy invoked immediately before merge/enrollment writes |
 | [`actions/check-token-health`](actions/check-token-health/) | Fail fast when a token is expired, revoked, or missing required scopes |
+| [`actions/find-alert-issue`](actions/find-alert-issue/) | Find an automation's alert issue by exact title and creator; ignores issues other accounts opened |
 
 ## Reusable Workflows
 

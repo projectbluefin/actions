@@ -36,25 +36,46 @@ which copy gets imported.
 
 Coverage gate: `--cov-fail-under=75`
 
+### Consumer-contract guard: an empty live set still fails
+
+`scripts/check-consumer-contract.py` keeps external consumers (aurora, bazzite) from losing
+required action inputs. `get_live_inputs()` returns an empty set when an action or reusable
+workflow declares no inputs — that is a *valid* interface when the snapshot requires nothing, but
+it is also the exact shape produced when the last required input is deleted.
+
+`check_contract()` must compare the snapshot's required inputs against that live set and fail on
+any miss. It must **not** return early (or skip) when the live set is empty: doing so turns a
+removed required input into a silent pass. The guard keeps its missing-file diagnostic for files
+that are gone, but for a file that exists it iterates the required inputs against whatever is
+live — empty or not. An interface the snapshot requires nothing of still passes, because the
+required list is then empty and the loop records no failures.
+
+Regression coverage exercises all three "no inputs" shapes — absent `inputs:` key, `inputs: {}`
+empty map, and `inputs:` with a null value — for both composite actions and reusable workflows,
+plus a zero-required-input interface that must keep passing. See
+`tests/test_check_consumer_contract.py` (`TestEmptyInputGuard`) and
+`tests/test_check_consumer_contract_cli.py`.
+
 ### Shell scripts (bats)
 
 | Script | Test file |
 |---|---|
 | `bootc-build/generate-tags/generate_tags.sh` | `tests/bats/test_generate_tags.bats` |
 | `actions/check-token-health/check_token_health.sh` | `tests/bats/test_check_token_health.bats` |
+| `actions/find-alert-issue/find_alert_issue.sh` | `tests/bats/test_find_alert_issue.bats` (15 tests) |
 | `scripts/resolve_digests.sh` | `tests/bats/test_resolve_digests.bats` (10 tests) |
 | `scripts/verify_signatures.sh` | `tests/bats/test_verify_signatures.bats` (15 tests) |
 | `scripts/release_gate.sh` | `tests/bats/test_release_gate.bats` |
 | `detect-changes` image_flavors shell logic | `tests/bats/test_detect_changes.bats` (8 tests) |
 | `push-image` push/retry/alias shell logic | `tests/bats/test_push_image.bats` (16 tests) |
 | `sign-and-publish` keyless/key validation + SBOM attach/cache/path guards | `tests/bats/test_sign_and_publish.bats` (19 tests) |
-| `setup-runner` native-overlay setup & podman source selection | `tests/bats/test_setup_runner.bats` (16 tests) |
+| `setup-runner` native-overlay setup & podman source selection | `tests/bats/test_setup_runner.bats` (16 tests), native-overlay copies kept in sync with the action by `tests/test_inline_step_copies_sync.py` |
 | `chunka` config temp-file creation + `fs.protected_regular` drift guard | `tests/bats/test_chunka.bats` (4 tests) |
 | `chunka` chunkah pull retry loop (must fail closed, not fall through on the last attempt) | `tests/bats/test_chunka_retry.bats` (6 tests) |
+| `create-release` SBOM validation, previous-SBOM fetch, tag parsing, card-rendered gating, asset list | `tests/bats/test_create_release.bats` (27 tests), kept in sync with the action by `tests/test_create_release_bats_sync.py` |
 | `factory-health.yml` pipeline status classification (threshold, sample floor, failure streak) | `tests/bats/test_factory_health_status.bats` (12 tests), kept in sync with the workflow by `tests/test_factory_health_classify_sync.py` |
 | `reusable-renovate-automerge.yml` check-rollup classification + head-moved stop | `tests/bats/test_renovate_automerge_checks.bats` (12 tests), kept in sync with the workflow by `tests/test_renovate_automerge_bats_sync.py` |
 | `reusable-renovate-automerge.yml` PR-lookup / qualification matcher | `tests/bats/test_renovate_automerge_find_pr.bats` (10 tests), kept in sync with the workflow by `tests/test_renovate_automerge_bats_sync.py` |
-| `renovate-automerge-wiring.yml` wiring assertion (`scripts/renovate-automerge-wiring-check.sh`) | `tests/bats/test_renovate_automerge_wiring_check.bats` (10 tests) |
 | `reusable-renovate-automerge.yml` merge step: `--match-head-commit` pin, moved-head skip (409 or changed `headRefOid`), `gh pr view --json state` outcome reporting | `tests/bats/test_renovate_automerge_merge.bats` (19 tests), kept in sync with the workflow by `tests/test_renovate_automerge_bats_sync.py` |
 | Shared merge-label policy and full Renovate/promotion merge paths | `tests/test_merge_label_guard.py`: holds, pagination, owned withdrawal, API failure, late-label races, retries, and unheld enrollment |
 
@@ -64,7 +85,17 @@ The Node suite runs in the `node` job in `unit-tests.yml`:
 node --test tests/node/*.test.mjs
 ```
 
+When a behavior lives in an inline `github-script` block, test the block itself rather than a
+copy of it: read the workflow file, slice out the text after the step's `script: |` marker, and
+compile it with `AsyncFunction`, passing stubbed `github`, `context` and `core` objects.
+`tests/node/prune_merged_branches.test.mjs` is the working example. Reading the shipped script
+means an edit to the step cannot pass with the tests still asserting the old logic.
+
 The bats suite runs in the `bats` job in `unit-tests.yml`. Run locally:
+
+CI installs bats from `.github/tools/bats/package-lock.json` with
+`npm ci --ignore-scripts` and adds its local binary directory to `GITHUB_PATH`.
+Update the package manifest and regenerate the lock together when bumping bats.
 
 ```bash
 bats tests/bats/test_resolve_digests.bats
@@ -171,6 +202,16 @@ matching instead:
 [[ "$(<"$GITHUB_OUTPUT")" == *"bluefin|sha256:deadbeef"* ]]
 ```
 
+### Asserting that something is absent
+
+A bare `! command` fails a bats test only when it is the last command of the test. Bash leaves a
+command negated with `!` out of `set -e` and out of the ERR trap, and bats relies on both, so a line
+such as `! grep -q pattern "$FILE"` in the middle of a test passes whatever `grep` finds. Use `run`
+and check the status on the next line: `run grep -q pattern "$FILE"`, then `[ "$status" -eq 1 ]`.
+`grep` exits 1 for "no match" and 2 for an error such as a missing file, so `-eq 1` also fails the
+test when the file was never written. `tests/bats/test_setup_runner.bats` checks the storage
+configuration and the rootful podman call log this way.
+
 ### Testing shell logic embedded in action YAML
 
 Composite action steps often have non-trivial shell logic inline in `action.yml` with no
@@ -185,10 +226,8 @@ corresponding standalone script file. The canonical approach:
    parses the source and asserts the two agree — `tests/test_factory_health_classify_sync.py`
    does this for `tests/bats/test_factory_health_status.bats`, comparing the dedented block
    against `monitor_pipeline()` in `factory-health.yml` and cross-checking the thresholds the
-   bats `setup()` exports. Put that companion test in **pytest**, not bats, and make sure
-   `unit-tests.yml` lists the source file in its `paths` filter, so editing the source alone
-   is enough to run it. `scripts/renovate-automerge-wiring-check.sh` is the same idea applied
-   to repository settings.
+   bats `setup()` exports. Put that companion test in **pytest**, not bats: `unit-tests.yml` has no
+   `paths:` filter, so a pull request that edits the source alone already runs the pytest job.
 
 ```bash
 # In the bats file, at the top:
@@ -293,13 +332,23 @@ finally:
 Do not use `__wrapped__` introspection — it only applies to `functools.wraps`-decorated functions
 and silently has no effect on plain functions.
 
-## requirements-test.txt
+## Hash-locked Python requirements
 
+The loose test requirements live in `tests/requirements-test.in`; the shared
+workflow parser requirement lives in `scripts/requirements.in`. Regenerate their
+hash-locked files for the CI interpreter after changing either input:
+
+```bash
+uv pip compile --generate-hashes --python-version 3.15 --python-platform linux tests/requirements-test.in -o tests/requirements-test.txt
+uv pip compile --generate-hashes --python-version 3.15 --python-platform linux scripts/requirements.in -o scripts/requirements.txt
 ```
-pytest>=8.0
-pytest-cov>=4.0
-pyyaml>=6.0
-```
+
+Install with `pip install --require-hashes -r <lockfile>`. The issue-policy
+preview uses the lock from its checked-out first-party runtime, never caller data.
+The preview uses Python 3.14 and requires wheels, avoiding unhashed isolated
+build dependencies. For older runtimes without a lock, it pins the Linux x86-64
+PyYAML wheel and its hash inline; update that fallback when changing the parser
+or preview interpreter.
 
 `pytest-cov` ships as a pytest plugin — no extra import needed in test files.
 

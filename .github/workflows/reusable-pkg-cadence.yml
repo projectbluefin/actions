@@ -86,7 +86,7 @@ jobs:
     steps:
       - name: Generate mergeraptor token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
           app-id: ${{ secrets.app_id }}
           private-key: ${{ secrets.private_key }}
@@ -239,7 +239,7 @@ jobs:
           # -s keeps the DCO check green on the consumer repo's merge-queue gate.
           git commit -s -m "chore(cadence): update pkg interval classifications"
           git push --force origin "$BRANCH"
-          if ! gh pr list --repo "${{ inputs.repo }}" --head "$BRANCH" --base "$TARGET_BRANCH" --state open --json number -q '.[0].number' | grep -q '^[0-9]'; then
+          if ! gh pr list --repo "${{ inputs.repo }}" --head "$BRANCH" --base "$TARGET_BRANCH" --state open --json number,isCrossRepository -q '[.[] | select(.isCrossRepository | not)][0].number // empty' | grep -q '^[0-9]'; then
             gh pr create \
               --repo "${{ inputs.repo }}" \
               --base "$TARGET_BRANCH" \

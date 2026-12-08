@@ -478,15 +478,28 @@ Apply the same check after every merge attempt, including the strategy-less merg
 
 The repository has `allow_auto_merge: true` enabled. Without this, GitHub ignores the `automerge` setting regardless of config.
 
-### Automated wiring assertion
+### Automated wiring assertion (retired)
 
-`.github/workflows/renovate-automerge-wiring.yml` runs `scripts/renovate-automerge-wiring-check.sh` on a daily schedule (and via `workflow_dispatch`). It asserts the declarative facts that make a real mergeraptor PR mergeable — `allow_auto_merge` is true, and the MergeRaptor app is the **sole** review-bypass actor on `main` — and reports any live mergeraptor/renovate PR with auto-merge enabled. The end-to-end merge itself needs a real mergeraptor PR (created out-of-band by Renovate) and cannot be forced from CI, so this check is the part of issue #403 that is automatable: it fails loudly if the wiring drifts, and its passing is the precondition evidence that the merge step in `renovate-automerge.yml` can land a qualifying PR. Covered by `tests/bats/test_renovate_automerge_wiring_check.bats`.
-
-**Gotcha — `allow_auto_merge` and a ruleset's `bypass_actors` are omitted (JSON `null`/missing key), not reported `false`/`[]`, for a caller without push/administration access to the repo** (projectbluefin/actions#514). The default `github.token` on a schedule/`workflow_dispatch` run never has that access, so the job mints a MergeRaptor app token (`create-github-app-token` with `MERGERAPTOR_APP_ID`/`MERGERAPTOR_PRIVATE_KEY`) and uses it as `GH_TOKEN` for the check — the same credential already trusted for the bypass path itself. The script additionally tells "field omitted because the token can't see it" apart from "field present and false/empty": it reports the former as `FAIL: … is unreadable` rather than misreporting the repo setting as disabled.
+A daily `renovate-automerge-wiring.yml` check used to assert `allow_auto_merge` and the MergeRaptor bypass actor. It was retired in projectbluefin/actions#774: its MergeRaptor token request (Administration, Metadata and Pull requests, all read) was refused at mint time with HTTP 422 "The permissions requested are not granted to this installation", so all 40 runs from 2026-10-13 to 2026-11-21 failed at token minting and it never reached its assertions. Check the wiring by hand (repository settings and the `main` ruleset) if a Renovate PR stops auto-merging.
 
 ### Relationship to `@v1`
 
 Renovate keeps SHA pins current **for third-party actions in this repo**. Consumers don’t see the updates until a maintainer advances the `@v1` tag. See the `@v1` runbook in AGENTS.md for the exact commands.
+
+### Branch names are reused — a merged PR does not finish a branch
+
+Renovate opens its next PR from the same branch name its previous PR merged from, and a person can
+keep pushing to a branch after a first PR from it merged. Any clean-up that deletes branches must
+therefore ask three questions before deleting, not one:
+
+- Was a PR from this branch merged?
+- Does any **open** PR use it as its head?
+- Is the branch tip still the head commit that merged PR saw?
+
+`prune-merged-branches.yml` answers all three. Deleting on the merged PR alone leaves an open PR
+with no head (Renovate's next update stops being mergeable) or throws away commits that exist
+nowhere else. The same rule applies to any future branch-deletion automation, and the queries are
+`pulls.list` with `state: 'open'` / `state: 'closed'` plus `head: '<owner>:<branch>'`.
 
 ### Troubleshooting
 
@@ -496,8 +509,6 @@ Renovate keeps SHA pins current **for third-party actions in this repo**. Consum
 | Renovate PR sits green and unmerged | `autoMergeRequest` is null — `renovate.json` doesn't mark this update type auto-mergeable (e.g. a major bump) | Expected. Review and merge by hand, or widen the `packageRules` automerge match |
 | Auto-merge job logs "No qualifying Renovate/Mergeraptor PR" on a real Renovate PR | Author matcher missed a login spelling, or the PR is a draft/conflicting | Compare against the live GraphQL `author.login` — GraphQL says `mergeraptor`, REST says `app/mergeraptor` |
 | Auto-merge job reaches the merge step and `gh pr merge` fails on review requirements | MergeRaptor missing from `bypass_pull_request_allowances`, or the job used `github.token` instead of the app token | Check the bypass list; confirm the caller passes `app_id` + `private_key` |
-| Wiring check FAILs with `… is unreadable (field omitted by the API)` | `GH_TOKEN` lacks push/administration access to the repo — the API silently omits `allow_auto_merge`/`bypass_actors` rather than returning `false`/`[]` | Confirm `MERGERAPTOR_APP_ID`/`MERGERAPTOR_PRIVATE_KEY` are set and the app token step ran; this is not evidence the repo setting is actually disabled |
-| Wiring check's "Generate app token" step fails with a 422 before the script runs | The step requests `permission-administration: read`, and GitHub's installation-token endpoint refuses to mint a token for a permission the MergeRaptor installation does not hold | Grant the MergeRaptor App installation `Administration: read` on `projectbluefin/actions`. This is the mint-time form of the "unreadable" failure above — same root cause, reported earlier |
 | Renovate PR consumer-validation fails | Bot exemption not firing | Verify author login ends in `[bot]` or starts with `app/` - check `gh pr view NNN --json author` |
 | Renovate PR has merge conflict | Another bump landed first; branches diverged | Locally checkout the branch, `git rebase origin/main`, force-push |
 | Two Renovate PRs update the same action | Both opened before either merged | Close the older/lower version one; merge the newer |
@@ -665,18 +676,23 @@ When a promotion PR is enrolled in a merge queue, GitHub locks the head branch a
 any force-push or branch mutation with `GH006: Ref cannot be updated: A pull request using this branch as its head is in the merge queue and cannot be modified.` Subsequent workflow runs (e.g. daily cron, push to testing, or PR review triggers) must not attempt to rebuild or mutate the branch while it is queued.
 
 Before checkout or branch mutation, query GraphQL for an existing `mergeQueueEntry` on the
-open promotion PR. If a queue entry exists, emit an informative notice, set `promoted=false`,
-and exit 0 so the merge queue can progress undisturbed:
+open promotion PR. Both GraphQL `pullRequests(headRefName: ...)` and `gh pr list --head <branch>`
+match cross-repository fork PRs with the same branch name, so always request `isCrossRepository`,
+fetch enough nodes (`first: 20` rather than `first: 1`) to look past any fork PRs, and filter
+with `select(.isCrossRepository | not)` before taking `[0]`. If a same-repository queue entry
+exists, emit an informative notice, set `promoted=false`, and exit 0 so the merge queue can
+progress undisturbed:
 
 ```bash
 # shellcheck disable=SC2016  # GraphQL variables, not shell variables
 PR_DATA=$(gh api graphql \
   -f query='query($owner: String!, $repo: String!, $head: String!, $base: String!) {
     repository(owner: $owner, name: $repo) {
-      pullRequests(headRefName: $head, baseRefName: $base, states: OPEN, first: 1) {
+      pullRequests(headRefName: $head, baseRefName: $base, states: OPEN, first: 20) {
         nodes {
           id
           number
+          isCrossRepository
           url
           mergeQueueEntry {
             id
@@ -690,7 +706,7 @@ PR_DATA=$(gh api graphql \
   -F repo="$REPO_NAME" \
   -F head="$PROMOTION_BRANCH" \
   -F base="$TARGET_BRANCH" \
-  --jq '.data.repository.pullRequests.nodes[0] // empty' 2>/dev/null) || PR_DATA=""
+  --jq '[.data.repository.pullRequests.nodes[] | select(.isCrossRepository | not)][0] // empty' 2>/dev/null) || PR_DATA=""
 
 if [ -n "$PR_DATA" ]; then
   QUEUE_ENTRY_ID=$(echo "$PR_DATA" | jq -r '.mergeQueueEntry.id // empty' 2>/dev/null || echo "")
@@ -701,6 +717,18 @@ if [ -n "$PR_DATA" ]; then
   fi
 fi
 ```
+
+Apply the same `isCrossRepository` filter to every `gh pr list --head <branch>` lookup that
+upserts or deduplicates an automated PR:
+
+```bash
+gh pr list --repo "$REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --state open \
+  --json number,isCrossRepository \
+  --jq '[.[] | select(.isCrossRepository | not)][0].number // empty'
+```
+
+Without this filter, an external contributor can open a fork PR with the same head branch name
+and either hijack the upsert/auto-merge target or suppress creation of the real automated PR.
 
 ### gh api failure output goes to stdout — capture defensively
 
@@ -754,11 +782,12 @@ When provided, it uses a GitHub App token to bypass protected-branch push rules.
 `github.token` is used — which fails on protected branches.
 
 **Diverged target:** If the target branch has commits not in source (e.g. direct CI fixes on
-`main` while `testing` was being promoted), the workflow force-resets `target` to `source`
-instead of attempting a merge. This is safe because:
-- `main` only receives CI fixes that don't need cherry-picking
-- A failed merge leaves the pipeline broken indefinitely
-- Force-reset produces a clean, predictable state
+`main` while `testing` was being promoted), the workflow refuses by default and fails the run
+rather than discard those commits. A caller can opt in with `allow_force_reset: true`, in which
+case the workflow force-resets `target` to `source`, but only when the target is not the
+repository default branch. If the default branch cannot be resolved, it refuses instead.
+The `diverge` step carries `GH_TOKEN` so the `gh api` default-branch lookup works on events
+such as `schedule`, where the event payload has no repository default branch.
 
 ---
 

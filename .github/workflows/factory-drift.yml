@@ -24,7 +24,7 @@ jobs:
 
       - name: Generate app token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
           client-id: ${{ secrets.MERGERAPTOR_APP_ID }}
           private-key: ${{ secrets.MERGERAPTOR_PRIVATE_KEY }}
@@ -135,17 +135,25 @@ jobs:
             fi
           done
 
-          # ── Check 2: consumers must use @v1, not SHA pins, for actions refs ───
+          # ── Check 2: actions refs must use @v1 or a SHA with a `# v1` comment ─
+          # scripts/check_actions_sha_pins.py holds the matcher so it can be
+          # unit tested (tests/test_check_actions_sha_pins.py). A full SHA
+          # followed by `# v<major>` is the documented Renovate-managed form
+          # (issue #785); only a bare SHA with no version comment is drift.
+          # Exit 1 means findings; any other non-zero is a checker failure and
+          # becomes its own drift item rather than a silent pass.
           for repo in "${CONSUMER_REPOS[@]}"; do
             short="${repo#projectbluefin/}"
-            sha_pinned=$(
-              grep -rh 'uses:.*projectbluefin/actions.*@[0-9a-f]\{40\}' \
-                "/tmp/workflows/${short}/" 2>/dev/null \
-              | grep -v '^\s*#' \
-              || true
-            )
-            if [[ -n "${sha_pinned}" ]]; then
-              drift_items+=("${repo}|actions-sha-pin|Consumer pins projectbluefin/actions to a commit SHA instead of @v1")
+            set +e
+            pin_output=$(python3 scripts/check_actions_sha_pins.py --root "/tmp/workflows/${short}" 2>&1)
+            pin_status=$?
+            set -e
+            if (( pin_status == 1 )); then
+              detail=$(cut -d: -f1 <<<"${pin_output}" | xargs -r -n1 basename | sort -u | tr '\n' ' ' | sed 's/ $//')
+              drift_items+=("${repo}|actions-sha-pin|Consumer pins projectbluefin/actions to a commit SHA with no '# v1' version comment in: ${detail}")
+            elif (( pin_status != 0 )); then
+              detail=$(tr '\n' ' ' <<<"${pin_output}" | cut -c1-300)
+              drift_items+=("${repo}|sha-pin-checker-error|SHA-pin checker exited ${pin_status}: ${detail}")
             fi
           done
 
@@ -317,6 +325,7 @@ jobs:
 
           FALLBACK_REPO="projectbluefin/common"
           issues_opened=0
+          issues_failed=0
 
           while IFS='|' read -r repo check description; do
             # Factory-wide findings go to common; repo-specific go to the repo
@@ -355,13 +364,21 @@ jobs:
               echo "Opened automatically by [\`factory-drift.yml\`](https://github.com/projectbluefin/actions/blob/main/.github/workflows/factory-drift.yml) in \`projectbluefin/actions\`."
             } > /tmp/issue_body.md
 
-            gh issue create \
+            # A failed create must not be counted as opened, and must not leave
+            # the run green. Keep going so one bad target does not stop the rest.
+            if gh issue create \
               --repo "${target_repo}" \
               --title "${title}" \
-              --body-file /tmp/issue_body.md \
-            || true
-
-            issues_opened=$((issues_opened + 1))
+              --body-file /tmp/issue_body.md; then
+              issues_opened=$((issues_opened + 1))
+            else
+              echo "::error::Could not open drift issue '${title}' in ${target_repo}"
+              issues_failed=$((issues_failed + 1))
+            fi
           done < /tmp/drift_items.txt
 
           echo "Opened ${issues_opened} issue(s)."
+          if (( issues_failed > 0 )); then
+            echo "::error::${issues_failed} drift issue(s) could not be filed. The Detect drift step's job summary lists every drift item."
+            exit 1
+          fi
