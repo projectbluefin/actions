@@ -7,6 +7,9 @@ must get the same file, or the Security tab and the auto-filed issue would
 disagree about what was found.
 """
 
+import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -57,3 +60,98 @@ def test_reusable_build_passes_scan_ignore_file_through():
     assert scan_steps, "reusable-build.yml no longer calls scan-image"
     for step in scan_steps:
         assert step["with"]["ignore-file"] == "${{ inputs.scan-ignore-file }}"
+
+
+# ── expiry enforcement ──────────────────────────────────────────────────────
+# A suppression with no expiry never lapses, so the check must refuse it and
+# the action must run that check before either Trivy step.
+
+CHECK = ACTION.parent / "check_ignore_expiry.py"
+_spec = importlib.util.spec_from_file_location("check_ignore_expiry", CHECK)
+check_ignore_expiry = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(check_ignore_expiry)
+
+
+def _write(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text)
+    return path
+
+
+def test_expiry_check_runs_before_trivy_when_ignore_file_set():
+    action = yaml.safe_load(ACTION.read_text())
+    steps = action["runs"]["steps"]
+    check_idx = next(
+        i for i, s in enumerate(steps) if "check_ignore_expiry.py" in str(s.get("run", ""))
+    )
+    trivy_idx = [
+        i for i, s in enumerate(steps)
+        if str(s.get("uses", "")).startswith("aquasecurity/trivy-action@")
+    ]
+    assert check_idx < min(trivy_idx)
+    step = steps[check_idx]
+    assert step["if"] == "inputs.ignore-file != ''"
+    assert "continue-on-error" not in step
+    assert step["env"]["IGNORE_FILE"] == "${{ inputs.ignore-file }}"
+
+
+def test_plain_entries_with_expiry_pass(tmp_path):
+    f = _write(tmp_path, ".trivyignore", "# reviewed\n\nCVE-2024-0001 exp:2027-01-31\n")
+    assert check_ignore_expiry.check(str(f)) == []
+
+
+def test_plain_entry_without_expiry_fails(tmp_path):
+    f = _write(tmp_path, ".trivyignore", "CVE-2024-0001 exp:2027-01-31\nCVE-2024-0002\n")
+    errors = check_ignore_expiry.check(str(f))
+    assert len(errors) == 1 and "CVE-2024-0002" in errors[0]
+
+
+def test_plain_entry_with_bad_date_fails(tmp_path):
+    f = _write(tmp_path, ".trivyignore", "CVE-2024-0001 exp:2027-13-01\n")
+    assert check_ignore_expiry.check(str(f))
+
+
+def test_yaml_entries_with_expired_at_pass(tmp_path):
+    f = _write(
+        tmp_path,
+        ".trivyignore.yaml",
+        "vulnerabilities:\n"
+        "  - id: CVE-2024-0001\n"
+        "    statement: not reachable\n"
+        "    expired_at: 2027-01-31\n"
+        "secrets:\n",
+    )
+    assert check_ignore_expiry.check(str(f)) == []
+
+
+def test_yaml_entry_without_expired_at_fails(tmp_path):
+    f = _write(
+        tmp_path,
+        ".trivyignore.yaml",
+        "vulnerabilities:\n"
+        "  - id: CVE-2024-0001\n"
+        "    expired_at: 2027-01-31\n"
+        "  - id: CVE-2024-0002\n"
+        "    paths: [usr/lib/foo]\n",
+    )
+    errors = check_ignore_expiry.check(str(f))
+    assert len(errors) == 1 and "CVE-2024-0002" in errors[0]
+
+
+def test_missing_file_fails(tmp_path):
+    assert check_ignore_expiry.check(str(tmp_path / "nope")) != []
+
+
+def test_comma_separated_files_are_all_checked(tmp_path):
+    good = _write(tmp_path, "a.trivyignore", "CVE-2024-0001 exp:2027-01-31\n")
+    bad = _write(tmp_path, "b.trivyignore", "CVE-2024-0002\n")
+    assert len(check_ignore_expiry.check(f"{good},{bad}")) == 1
+
+
+def test_cli_exits_nonzero_on_missing_expiry(tmp_path):
+    f = _write(tmp_path, ".trivyignore", "CVE-2024-0002\n")
+    result = subprocess.run(
+        [sys.executable, str(CHECK), str(f)], capture_output=True, text=True
+    )
+    assert result.returncode == 1
+    assert "::error::" in result.stdout
