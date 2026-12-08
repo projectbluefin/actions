@@ -72,7 +72,7 @@ runs:
           "${REGISTRY}" -u "${GITHUB_ACTOR}" --password-stdin
         # Rootless logins for skopeo remote-to-remote alias copies
         echo "${GITHUB_TOKEN}" | podman login "${REGISTRY}" -u "${GITHUB_ACTOR}" --password-stdin
-        echo "${GITHUB_TOKEN}" | docker login "${REGISTRY}" -u "${GITHUB_ACTOR}" --password-stdin
+        echo "${GITHUB_TOKEN}" | docker login "${REGISTRY}" -u "${GITHUB_ACTOR}" --password-stdin 2>/dev/null || true
 
     - name: Push image with retry and skopeo copy for aliases
       id: push

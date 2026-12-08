@@ -296,7 +296,8 @@ EOF
   run_push
   [ "$status" -eq 0 ]
   [ "$(get_output digest)" = "sha256:newpushed" ]
-  ! grep -q '^inspect' "$SKOPEO_CALL_LOG"
+  run grep -q '^inspect' "$SKOPEO_CALL_LOG"
+  [ "$status" -eq 1 ]
   grep -q 'copy docker://ghcr.io/projectbluefin/my-image@sha256:newpushed docker://ghcr.io/projectbluefin/my-image:stable' "$SKOPEO_CALL_LOG"
   ! grep -q 'oldstale' "$SKOPEO_CALL_LOG"
 }
