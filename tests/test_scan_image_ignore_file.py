@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -108,6 +109,21 @@ def test_plain_entry_without_expiry_fails(tmp_path):
 
 def test_plain_entry_with_bad_date_fails(tmp_path):
     f = _write(tmp_path, ".trivyignore", "CVE-2024-0001 exp:2027-13-01\n")
+    assert check_ignore_expiry.check(str(f))
+
+
+@pytest.mark.parametrize("date", ["20270131", "2027-W05-1", "2027-1-31", "2027-01-31T00:00:00"])
+def test_plain_entry_with_non_trivy_date_form_fails(tmp_path, date):
+    f = _write(tmp_path, ".trivyignore", f"CVE-2024-0001 exp:{date}\n")
+    assert check_ignore_expiry.check(str(f))
+
+
+def test_yaml_entry_with_non_trivy_date_form_fails(tmp_path):
+    f = _write(
+        tmp_path,
+        ".trivyignore.yaml",
+        "vulnerabilities:\n  - id: CVE-2024-0001\n    expired_at: '20270131'\n",
+    )
     assert check_ignore_expiry.check(str(f))
 
 

@@ -15,15 +15,26 @@ a valid expiry, on a missing file, or on a YAML file it cannot parse.
 from __future__ import annotations
 
 import datetime as dt
+import re
 import sys
 from pathlib import Path
 
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
 
 def _valid_date(value: object) -> bool:
+    # PyYAML already turns an unquoted YYYY-MM-DD into a date.
     if isinstance(value, dt.date):
         return True
+    # Only the exact YYYY-MM-DD form Trivy reads (Go layout 2006-01-02).
+    # date.fromisoformat would also take 20270131 or 2027-W05-1 (Python 3.11+)
+    # and strptime takes 2027-1-31; Trivy may not read those as an expiry,
+    # leaving the entry to never lapse.
+    text = str(value).strip()
+    if not _DATE.fullmatch(text):
+        return False
     try:
-        dt.date.fromisoformat(str(value).strip())
+        dt.date(int(text[:4]), int(text[5:7]), int(text[8:]))
     except ValueError:
         return False
     return True
