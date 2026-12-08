@@ -169,3 +169,20 @@ def test_a_target_fix_the_source_already_has_is_not_divergence(tmp_path):
     out, listed = _compare(tmp_path, repo, second, hotfix)
     assert "target_ahead=false" in out
     assert listed == ""
+
+
+def test_a_rollback_on_the_target_is_divergence(tmp_path):
+    # A revert of a promotion on the target restores a tree the source once
+    # had; the next promotion must not put the reverted change back.
+    repo = _repo(tmp_path)
+    first = _commit(repo, "testing", "a", "a\n", "source change a")
+    _squash_promote(repo, first)
+    bad = _commit(repo, "testing", "b", "b\n", "bad source change")
+    _squash_promote(repo, bad)
+    git(repo, "checkout", "-q", "main")
+    git(repo, "revert", "--no-edit", "HEAD")
+    rollback = git(repo, "rev-parse", "HEAD")
+    second = _commit(repo, "testing", "c", "c\n", "source change c")
+    out, listed = _compare(tmp_path, repo, second, rollback)
+    assert "target_ahead=true" in out
+    assert "Revert" in listed
