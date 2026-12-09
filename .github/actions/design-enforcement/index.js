@@ -12,6 +12,7 @@ const WORKFLOW_LABELS = [
 const PRIMARY_LABELS = WORKFLOW_LABELS.slice(0, 5);
 const ANNOUNCEMENT_MARKER = '<!-- design-enforcement:clanker-announcement -->';
 const CORRECTIVE_MARKER = '<!-- design-enforcement:corrective -->';
+const TRUSTED_COMMENT_AUTHOR = 'github-actions[bot]';
 
 function parseIssueNumbers(body = '') {
   const numbers = [];
@@ -109,6 +110,15 @@ function buildCorrectionComment(state) {
   return `The workflow labels were repaired to \`${state}\`. Keep exactly one workflow state label; \`blocked\` and \`hold\` may be used as overlays.\n\n${CORRECTIVE_MARKER}`;
 }
 
+function hasTrustedMarkerComment(comments, marker, trustedAuthor = TRUSTED_COMMENT_AUTHOR) {
+  return comments.some(
+    (comment) =>
+      comment?.user?.login === trustedAuthor
+      && typeof comment.body === 'string'
+      && comment.body.includes(marker),
+  );
+}
+
 async function main() {
   const token = process.env.GITHUB_TOKEN;
   const repository = process.env.GITHUB_REPOSITORY;
@@ -154,12 +164,11 @@ async function main() {
     }
 
     const comments = await api('GET', `/repos/${owner}/${repo}/issues/${target.number}/comments?per_page=100`);
-    const bodies = comments.map((comment) => comment.body || '');
     const invalid = current.filter((label) => PRIMARY_LABELS.includes(label)).length !== 1;
-    if (!target.pullRequest && invalid && desired === '2-discussing' && !bodies.some((body) => body.includes(CORRECTIVE_MARKER))) {
+    if (!target.pullRequest && invalid && desired === '2-discussing' && !hasTrustedMarkerComment(comments, CORRECTIVE_MARKER)) {
       await api('POST', `/repos/${owner}/${repo}/issues/${target.number}/comments`, { body: buildCorrectionComment(desired) });
     }
-    if (!target.pullRequest && desired === '3-clanker-queue' && !bodies.some((body) => body.includes(ANNOUNCEMENT_MARKER))) {
+    if (!target.pullRequest && desired === '3-clanker-queue' && !hasTrustedMarkerComment(comments, ANNOUNCEMENT_MARKER)) {
       await api('POST', `/repos/${owner}/${repo}/issues/${target.number}/comments`, { body: buildAnnouncement(contributeUrl, target.number) });
     }
   }
@@ -168,6 +177,7 @@ async function main() {
 module.exports = {
   ANNOUNCEMENT_MARKER,
   CORRECTIVE_MARKER,
+  TRUSTED_COMMENT_AUTHOR,
   PRIMARY_LABELS,
   WORKFLOW_LABELS,
   parseIssueNumbers,
@@ -179,6 +189,7 @@ module.exports = {
   desiredState,
   buildAnnouncement,
   buildCorrectionComment,
+  hasTrustedMarkerComment,
   main,
 };
 
