@@ -124,14 +124,17 @@ runs:
             --compression-level 3 \
             ${FC_FLAG:+${FC_FLAG}} \
             --retry 5 --retry-delay 30s \
+            --digestfile "${DIGEST_FILE}" \
             "${IMAGE_NAME}:${DEFAULT_TAG}" \
             "${REGISTRY_LOWER}/${IMAGE_NAME}:${DEFAULT_TAG}"
 
-          skopeo inspect --no-tags \
-            "docker://${REGISTRY_LOWER}/${IMAGE_NAME}:${DEFAULT_TAG}" \
-            | jq -r '.Digest' > "${DIGEST_FILE}"
+          # The digest comes from the push itself, never from reading the
+          # mutable tag back: a stale registry read would return the
+          # digest of the previous image and the wrong image would be signed.
+          # buildah ran as root, so hand the digest file to the runner user.
+          sudo chown "$(id -u):$(id -g)" "${DIGEST_FILE}"
 
-          if [[ -s "${DIGEST_FILE}" ]] && [[ $(<"${DIGEST_FILE}") != "null" ]]; then
+          if [[ -s "${DIGEST_FILE}" ]] && [[ $(<"${DIGEST_FILE}") == sha256:* ]]; then
             break
           fi
 
@@ -150,7 +153,7 @@ runs:
         for tag in "${TAG_ARRAY[@]}"; do
           if [[ "${tag}" != "${DEFAULT_TAG}" ]]; then
             skopeo copy \
-              "docker://${REGISTRY_LOWER}/${IMAGE_NAME}:${DEFAULT_TAG}" \
+              "docker://${REGISTRY_LOWER}/${IMAGE_NAME}@${DIGEST}" \
               "docker://${REGISTRY_LOWER}/${IMAGE_NAME}:${tag}"
           fi
         done
