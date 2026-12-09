@@ -320,6 +320,7 @@ jobs:
         if: steps.drift.outputs.has_drift == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
           set -euo pipefail
 
@@ -337,18 +338,23 @@ jobs:
 
             title="fix(factory): drift — ${check} (${repo})"
 
-            # Deduplicate: skip if an open issue with this check name already exists
+            # Deduplicate: skip if this App already has an open issue with
+            # exactly this title. Only the App's own issues count, so an issue
+            # someone else opened with a matching title cannot hide the report
+            # (projectbluefin/actions#812). The exact match also stops a check
+            # name that is a prefix of another from hiding the longer one.
             existing=$(
               gh issue list \
                 --repo "${target_repo}" \
                 --state open \
+                --author "app/${APP_SLUG}" \
                 --search "in:title ${check}" \
                 --json title \
                 --jq '.[].title' 2>/dev/null \
               || echo ""
             )
 
-            if echo "${existing}" | grep -Fq "${check}"; then
+            if printf '%s\n' "${existing}" | grep -Fxq -- "${title}"; then
               echo "Skipping duplicate: ${check} in ${repo}"
               continue
             fi
