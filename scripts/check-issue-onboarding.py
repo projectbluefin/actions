@@ -86,8 +86,6 @@ def check_intake(forms, catalog):
     errors = []
     verify_only = lifecycle_mode(catalog) == "verify-after-ship"
     if not forms:
-        if verify_only:
-            return [".github/ISSUE_TEMPLATE: add native issue forms"]
         return [".github/ISSUE_TEMPLATE: add native issue forms with a required Automation preference field"]
     bug_headings = []
     unmanaged = protected_labels(catalog)
@@ -114,23 +112,22 @@ def check_intake(forms, catalog):
         if not isinstance(body, list) or any(not isinstance(field, dict) for field in body):
             errors.append(f"{path}: body must contain native form fields")
             continue
-        if not verify_only:
-            preferences = [field for field in body if isinstance(field.get("attributes"), dict)
-                           and str(field["attributes"].get("label", "")).strip().lower() == "automation preference"]
-            valid = len(preferences) == 1
-            if valid:
-                preference = preferences[0]
-                attributes = preference["attributes"]
-                options = attributes.get("options")
-                valid = (preference.get("type") == "dropdown"
-                         and isinstance(preference.get("validations"), dict)
-                         and preference["validations"].get("required") is True
-                         and isinstance(options, list) and all(isinstance(value, str) for value in options)
-                         and len(options) == 3 and set(options) == PREFERENCE_OPTIONS
-                         and attributes.get("multiple", False) is False
-                         and "default" not in attributes)
-            if not valid:
-                errors.append(f"{path}: require one single-choice Automation preference dropdown with Human interaction only, Machine analysis is welcome, No preference; no preselected default")
+        preferences = [field for field in body if isinstance(field.get("attributes"), dict)
+                       and str(field["attributes"].get("label", "")).strip().lower() == "automation preference"]
+        valid = len(preferences) == 1
+        if valid:
+            preference = preferences[0]
+            attributes = preference["attributes"]
+            options = attributes.get("options")
+            valid = (preference.get("type") == "dropdown"
+                     and isinstance(preference.get("validations"), dict)
+                     and preference["validations"].get("required") is True
+                     and isinstance(options, list) and all(isinstance(value, str) for value in options)
+                     and len(options) == 3 and set(options) == PREFERENCE_OPTIONS
+                     and attributes.get("multiple", False) is False
+                     and "default" not in attributes)
+        if not valid:
+            errors.append(f"{path}: require one single-choice Automation preference dropdown with Human interaction only, Machine analysis is welcome, No preference; no preselected default")
         headings = {str(field.get("attributes", {}).get("label", "")).strip().lower()
                     for field in body if isinstance(field.get("attributes", {}), dict)}
         form_type = str(form.get("type", "")).strip().lower()

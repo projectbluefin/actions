@@ -521,12 +521,15 @@ def verify_consumer(tmp_path):
         "label_aliases": {},
         "main_ci_workflows": [".github/workflows/ci.yml"],
     }
-    # Matches org Prow repos: no Automation preference dropdown required, may use GitHub issue type or kind/bug
+    # Matches org Prow repos: keeps required Automation preference consent dropdown, may use GitHub issue type or kind/bug
     form = {
         "name": "Bug report",
         "description": "Report a problem",
         "type": "Bug",
         "body": [
+            {"type": "dropdown", "id": "automation", "attributes": {
+                "label": "Automation preference", "options": ["Human interaction only", "Machine analysis is welcome", "No preference"]},
+             "validations": {"required": True}},
             {"type": "textarea", "id": "problem", "attributes": {"label": "What happened?"}, "validations": {"required": True}},
         ],
     }
@@ -650,3 +653,12 @@ def test_verify_after_ship_onboarding_rejects_prow_owned_labels_in_catalog(verif
     change(catalog)
     save(workspace, ".github/issue-policy.json", catalog)
     assert ".github/issue-policy.json" in failures(verify_consumer)
+
+
+def test_verify_after_ship_still_requires_automation_preference_dropdown(verify_consumer):
+    workspace, _, form, _ = verify_consumer
+    form["body"] = [field for field in form["body"] if field["id"] != "automation"]
+    save(workspace, ".github/ISSUE_TEMPLATE/bug-report.yml", form)
+    assert "require one single-choice Automation preference dropdown" in failures(verify_consumer)
+    (workspace / ".github/ISSUE_TEMPLATE/bug-report.yml").unlink()
+    assert "add native issue forms with a required Automation preference field" in failures(verify_consumer)

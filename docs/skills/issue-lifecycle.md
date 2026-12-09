@@ -210,8 +210,10 @@ merge authority. When the catalog sets `"mode": "verify-after-ship"`, the
 preflight accepts upstream `cncf/prow-github-actions` alongside the lifecycle
 caller because each writer owns disjoint labels; `.github/prow.yaml` is optional
 (and if present must not configure `awaiting-release` or `needs-verification`),
-and any workflow that independently mutates `awaiting-release` or
-`needs-verification` is still rejected.
+any workflow that independently mutates `awaiting-release` or
+`needs-verification` is still rejected, and native intake forms still require the
+single-choice `Automation preference` consent dropdown so setting
+`verify-after-ship` cannot bypass reporter consent.
 
 ## Common Rationalizations
 
