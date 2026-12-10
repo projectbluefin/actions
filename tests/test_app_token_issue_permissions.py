@@ -142,6 +142,16 @@ def _workflow_repos(workflow: Path) -> set[str]:
     return repos
 
 
+def test_contract_parses_the_drift_workflow_repos():
+    """Guard the extraction: an unparsed repo list must not empty the check."""
+    repos = _workflow_repos(WORKFLOWS / "factory-drift.yml")
+    assert repos, (
+        "factory-drift.yml declares its consumer repos in CONSUMER_REPOS; "
+        "_workflow_repos no longer parses them, so the token scope check "
+        "returns early instead of comparing"
+    )
+
+
 @pytest.mark.parametrize("workflow", _workflow_files(), ids=lambda path: path.name)
 def test_app_token_repositories_stay_inside_the_repos_the_workflow_names(workflow: Path):
     """A token that files issues must not hold write scope beyond its own repos.
