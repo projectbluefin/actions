@@ -32,10 +32,12 @@ jobs:
       GHCR_CLEANUP_DRY_RUN: ${{ inputs.dry-run || 'true' }}
       # Tags that must survive every rule: the floating channel tags, their
       # dated release builds (`<stream>-<fedora>.<YYYYMMDD>`, `<stream>-<YYYYMMDD>`),
-      # the bare dated build, and the Fedora-version aliases a promote or
-      # rollback points at. One regex because use-regex is on; safe-regex2
-      # rejects nested quantifiers, so no group is quantified.
-      GHCR_CLEANUP_KEEP_TAGS: '^(latest|stable|stable-daily|gts|lts|testing|beta)$|^(latest|stable|stable-daily|gts|lts|testing|beta)-[0-9]+$|^(latest|stable|stable-daily|gts|lts|testing|beta)-[0-9]+\.[0-9]{8}$|^[0-9]+$|^[0-9]+\.[0-9]{8}$|^[0-9]+-[0-9]+$|^[0-9]+-[0-9]+\.[0-9]{8}$'
+      # the bare dated build, the Fedora-version aliases a promote or rollback
+      # points at, and the full commit-SHA tags Dakota promotes and rolls back
+      # by (`dakota/.github/workflows/execute-release.yml` source_tag,
+      # `rollback-stable.yml` skopeo inspect). One regex because use-regex is
+      # on; safe-regex2 rejects nested quantifiers, so no group is quantified.
+      GHCR_CLEANUP_KEEP_TAGS: '^(latest|stable|stable-daily|gts|lts|testing|beta)$|^(latest|stable|stable-daily|gts|lts|testing|beta)-[0-9]+$|^(latest|stable|stable-daily|gts|lts|testing|beta)-[0-9]+\.[0-9]{8}$|^[0-9]+$|^[0-9]+\.[0-9]{8}$|^[0-9]+-[0-9]+$|^[0-9]+-[0-9]+\.[0-9]{8}$|^[0-9a-f]{40}$'
     steps:
       - name: Prune old images — bluefin family
         uses: $/bootc-build/ghcr-cleanup

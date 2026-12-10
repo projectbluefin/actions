@@ -8,8 +8,8 @@ Guards against destructive regressions in GHCR container image pruning:
 3. Input forwarding: every input declared on the composite action must be
    forwarded to the wrapped cleanup step.
 4. Release-tag retention: the org-wide workflow must preserve the channel,
-   dated release and Fedora-version tags a promote or rollback points at, and
-   must preview (dry-run) scheduled deletions.
+   dated release, Fedora-version and full commit-SHA tags a promote or
+   rollback points at, and must preview (dry-run) scheduled deletions.
 """
 
 from __future__ import annotations
@@ -111,11 +111,12 @@ PROTECTED_TAG_SAMPLES = (
     "42",  # Fedora-version alias
     "42-43.20260810",
     "42-20260810",
+    "0123456789abcdef0123456789abcdef01234567",  # full commit SHA tag: Dakota promote/rollback target
 )
 
 # Tags the backlog cleanup exists to remove.
 DELETABLE_TAG_SAMPLES = (
-    "0123456789abcdef0123456789abcdef01234567",  # full commit SHA tag
+    "abc1234",  # short commit tag from generate-tags; only full SHAs are rollback targets
     "abc1234-latest-44.20260810",  # commit tag from generate-tags
     "pr-123-testing-44.20260810",  # PR image tag
     "sha256-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.sig",
@@ -304,6 +305,16 @@ class TestGhcrCleanupRetention:
         assert not protected, (
             f"cleanup would never delete these backlog tags: {protected}"
         )
+
+    def test_keep_tags_regex_protects_full_commit_sha(self):
+        regex = re.compile(keep_tags_pattern(load_workflow()))
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        assert len(sha) == 40
+        assert regex.fullmatch(sha), (
+            "Dakota promotes and rolls back by full commit SHA, so a 40-char SHA tag must be protected"
+        )
+        assert not regex.fullmatch(sha[:-1]), "only full 40-char SHAs are rollback targets"
+        assert not regex.fullmatch(sha + "0"), "only full 40-char SHAs are rollback targets"
 
     def test_keep_tags_regex_is_safe_regex_compatible(self):
         assert_no_quantified_group(keep_tags_pattern(load_workflow()))

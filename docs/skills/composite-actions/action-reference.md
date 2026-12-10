@@ -379,7 +379,7 @@ Thin wrapper around `dataaxiom/ghcr-cleanup-action`. Deletes untagged/old images
 
 **Preview before the first live run.** Set `dry-run: true`. The action's log lists every version it would delete (`deleting package id … tag: …`), grouped per package, and its job summary has the per-package counts. Review that list before granting the package permission that deletion needs.
 
-**Keep release tags.** `exclude-tags` must cover everything a promote or rollback can point at: the floating channel tags (`latest`, `stable`, `stable-daily`, `gts`, `lts`, `testing`, `beta`), their dated release builds (`<stream>-<fedora>.<YYYYMMDD>`, `<stream>-<YYYYMMDD>`), the bare dated build, and the Fedora-version aliases (`<fedora>`, `<fedora>-<version>`). `.github/workflows/ghcr-cleanup.yml` keeps the single regex for the org's packages. `safe-regex2` rejects nested quantifiers, so leave every group unquantified — write flat alternatives instead of an optional group around `+` or `{n}`.
+**Keep release tags.** `exclude-tags` must cover everything a promote or rollback can point at: the floating channel tags (`latest`, `stable`, `stable-daily`, `gts`, `lts`, `testing`, `beta`), their dated release builds (`<stream>-<fedora>.<YYYYMMDD>`, `<stream>-<YYYYMMDD>`), the bare dated build, the Fedora-version aliases (`<fedora>`, `<fedora>-<version>`), and the full 40-character commit-SHA tags Dakota promotes and rolls back by (`source_tag` in `execute-release.yml`, the `skopeo inspect` target in `rollback-stable.yml`). `.github/workflows/ghcr-cleanup.yml` keeps the single regex for the org's packages. `safe-regex2` rejects nested quantifiers, so leave every group unquantified — write flat alternatives instead of an optional group around `+` or `{n}`.
 
 ---
 
