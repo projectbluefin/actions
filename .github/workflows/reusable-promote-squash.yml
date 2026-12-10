@@ -325,8 +325,9 @@ jobs:
           fi
 
           marker="<!-- promotion-divergence ${SOURCE_SHA} ${TARGET_SHA} -->"
+          # Only this workflow's own comments count: anyone can post the marker.
           existing=$(gh api --paginate "repos/${REPO}/issues/${pr}/comments?per_page=100" \
-            --jq '.[].body')
+            --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
           if ! grep -Fqx "$marker" <<< "$existing"; then
             # shellcheck disable=SC2016  # Markdown backticks, not command substitution
             body=$(printf '%s\n\nPromotion from `%s` to `%s` would revert these target commits until the source contains them:\n\n```\n%s\n```' \
