@@ -2117,3 +2117,336 @@ def test_unverifiable_policy_source_bytes_are_refused(tmp_path, monkeypatch, pay
     client, path, workspace, responses = trusted_source_fixture(tmp_path, monkeypatch)
     responses[f"repos/projectbluefin/common/contents/.github/issue-policy.json?ref={'a' * 40}"] = payload
     _refuses(client, path, workspace, "Cannot verify trusted policy source bytes")
+
+
+VERIFY_CATALOG = {
+    "repository": "projectbluefin/common",
+    "display_name": "Common",
+    "comment_marker": "<!-- common-issue-lifecycle:v1 -->",
+    "mode": "verify-after-ship",
+    "delivery": {"type": "image"},
+    "stages": {
+        "awaiting-release": {
+            "color": "fbca04",
+            "description": "The accepted fix is merged; delivery to the affected image is still pending.",
+        },
+        "needs-verification": {
+            "color": "c2e0c6",
+            "description": "Verified delivery evidence is recorded; the reporter should test the fix.",
+        },
+    },
+    "labels": {},
+    "retired_stages": [],
+    "standing_issues": [245],
+    "label_aliases": {},
+    "main_ci_workflows": [".github/workflows/validate.yml"],
+}
+
+PROW_LABELS = {
+    "triage/accepted",
+    "triage/needs-information",
+    "needs-triage",
+    "needs-kind",
+    "kind/bug",
+    "kind/feature",
+    "kind/regression",
+    "kind/security",
+    "kind/documentation",
+    "kind/cleanup",
+    "area/desktop",
+    "priority/important-soon",
+    "hold",
+    "blocked",
+    "lgtm",
+    "approved",
+}
+
+
+def _assert_no_prow_label_written(result):
+    written = set(result["add"]) | set(result["remove"])
+    assert written <= policy.VERIFY_STAGES
+    assert not any(policy.is_prow_owned_label(label) for label in written)
+    assert not (written & PROW_LABELS)
+
+
+def test_verify_after_ship_catalog_validates_with_minimal_or_empty_optional_fields():
+    minimal = {
+        "repository": "projectbluefin/common",
+        "display_name": "Common",
+        "comment_marker": "<!-- common-issue-lifecycle:v1 -->",
+        "mode": "verify-after-ship",
+        "delivery": {"type": "image"},
+        "stages": copy.deepcopy(VERIFY_CATALOG["stages"]),
+    }
+    assert policy.validate_catalog(minimal)["mode"] == "verify-after-ship"
+    assert policy.validate_catalog(VERIFY_CATALOG)["mode"] == "verify-after-ship"
+
+
+@pytest.mark.parametrize("mutator,match", [
+    (lambda c: c.update(mode="partial"), "Catalog mode must be full or verify-after-ship"),
+    (lambda c: c["stages"].update({"triage/accepted": {"color": "8fc951", "description": "Prow-owned"}}), "only awaiting-release and needs-verification"),
+    (lambda c: c["stages"].update({"needs-triage": {"color": "ededed", "description": "Prow-owned"}}), "only awaiting-release and needs-verification"),
+    (lambda c: c["stages"].pop("needs-verification"), "only awaiting-release and needs-verification"),
+    (lambda c: c["labels"].update({"kind/bug": {"color": "d73a4a", "description": "Prow-owned"}}), "must not manage non-verification labels"),
+    (lambda c: c["labels"].update({"needs-human": {"color": "d455d0", "description": "Non-verify"}}), "must not manage non-verification labels"),
+    (lambda c: c["retired_stages"].append("3-clanker-queue"), "cannot retire external or Prow-owned labels"),
+    (lambda c: c["label_aliases"].update({"bug": "kind/bug"}), "cannot alias or rewrite external or Prow-owned labels"),
+    (lambda c: c.update(kind_sources={"source:bug": "kind/bug"}), "cannot map kind_sources"),
+    (lambda c: c.update(gate_labels=["question"]), "cannot manage gate_labels"),
+    (lambda c: c.update(intake_rules=[{"match": {"title_prefixes": ["bug:"]}, "labels": ["kind/bug"]}]), "cannot define intake_rules"),
+])
+def test_verify_after_ship_catalog_rejects_prow_owned_or_non_verify_configuration(mutator, match):
+    catalog = copy.deepcopy(VERIFY_CATALOG)
+    mutator(catalog)
+    with pytest.raises(ValueError, match=match):
+        policy.validate_catalog(catalog)
+
+
+@pytest.mark.parametrize("record,data,kwargs", [
+    # Brand-new untriaged bug report with Prow labels and legacy intake markers in body
+    (
+        issue(
+            ("needs-triage", "needs-kind"),
+            body="<!-- report-type: bug -->\n<!-- automation-preference: human-only -->\n### What happened?\nBroken\n",
+        ),
+        facts(),
+        {},
+    ),
+    # Accepted issue with full set of Prow-owned labels
+    (
+        issue(sorted(PROW_LABELS)),
+        facts((event("triage/accepted", "github-actions[bot]", "Bot"),)),
+        {"migrate": True},
+    ),
+    # Pull request carrying Prow labels plus an accidental verify-after-ship label
+    (
+        {**issue(("kind/bug", "triage/accepted", "lgtm", "approved", "awaiting-release")), "pull_request": {"url": "x"}},
+        facts(),
+        {},
+    ),
+    # Closed issue with Prow and verify-after-ship labels
+    (
+        {**issue(("triage/accepted", "kind/bug", "needs-verification")), "state": "closed"},
+        facts(),
+        {"migrate": True},
+    ),
+    # Standing tracker issue with Prow labels and accidental awaiting-release
+    (
+        issue(("triage/accepted", "kind/bug", "awaiting-release"), number=245),
+        facts((event("awaiting-release"),)),
+        {},
+    ),
+    # Untrusted actor forging awaiting-release on a Prow-triaged issue
+    (
+        issue(("triage/accepted", "kind/bug", "awaiting-release")),
+        facts((event("awaiting-release", "outsider", "User"),)),
+        {},
+    ),
+    # Maintainer adds awaiting-release on a Prow-triaged issue
+    (
+        issue(("triage/accepted", "kind/bug", "awaiting-release")),
+        facts((event("awaiting-release"),)),
+        {},
+    ),
+    # Maintainer adds needs-verification without delivery evidence -> falls back to awaiting-release
+    (
+        issue(("triage/accepted", "kind/bug", "needs-verification")),
+        facts((event("needs-verification"),)),
+        {},
+    ),
+    # Maintainer adds needs-verification with delivery evidence -> notifies reporter
+    (
+        issue(("triage/accepted", "kind/bug", "awaiting-release", "needs-verification"), body=delivery_body()),
+        facts((event("awaiting-release", time=T0), event("needs-verification", time=T1))),
+        {"now": WINDOW_CLOSES - timedelta(days=1)},
+    ),
+    # 14-day timeout expired
+    (
+        issue(("triage/accepted", "kind/bug", "needs-verification"), body=delivery_body()),
+        facts((event("needs-verification", time=T1),)),
+        {"now": WINDOW_CLOSES},
+    ),
+    # Reporter confirms fix
+    (
+        issue(("triage/accepted", "kind/bug", "needs-verification"), body=delivery_body()),
+        facts((event("needs-verification", time=T1),), (reply("Confirmed fixed on stable"),)),
+        {},
+    ),
+    # Reporter replies Still broken -> must NOT add needs-triage or needs-human or touch triage/accepted or kind/*
+    (
+        issue(("triage/accepted", "kind/bug", "needs-verification"), body=delivery_body()),
+        facts((event("needs-verification", time=T1),), (reply("Still broken after update"),)),
+        {},
+    ),
+])
+def test_verify_after_ship_never_writes_a_prow_owned_label(record, data, kwargs):
+    result = policy.plan(record, data, VERIFY_CATALOG, **kwargs)
+    _assert_no_prow_label_written(result)
+    before = policy.labels_of(record)
+    after = final_labels(record, result)
+    # Every Prow-owned label present before must remain present, and none may be added.
+    assert (after & PROW_LABELS) == (before & PROW_LABELS)
+
+
+def test_verify_after_ship_full_lifecycle_flow_and_still_broken_leaves_prow_labels_intact():
+    # 1. Ordinary Prow-triaged issue: complete no-op (no labels, no comment)
+    record = issue(("triage/accepted", "kind/bug", "area/desktop"))
+    noop = policy.plan(record, facts(), VERIFY_CATALOG)
+    assert noop["add"] == [] and noop["remove"] == [] and noop["comment"] is None and noop["stage"] is None
+
+    # 2. Maintainer marks awaiting-release
+    record = issue(("triage/accepted", "kind/bug", "awaiting-release"))
+    waiting = policy.plan(record, facts((event("awaiting-release", time=T0),)), VERIFY_CATALOG)
+    assert waiting["stage"] == "awaiting-release"
+    assert waiting["add"] == [] and waiting["remove"] == []
+    assert not waiting["notify_reporter"] and not waiting["close"]
+    assert "Acceptance is out of date" not in waiting["comment"]
+    assert "kind/*" not in waiting["comment"]
+
+    # 3. Maintainer marks needs-verification without delivery evidence -> falls back to awaiting-release
+    record = issue(("triage/accepted", "kind/bug", "needs-verification"))
+    missing_ev = policy.plan(record, facts((event("needs-verification", time=T1),)), VERIFY_CATALOG)
+    assert missing_ev["stage"] == "awaiting-release"
+    assert missing_ev["add"] == ["awaiting-release"]
+    assert missing_ev["remove"] == ["needs-verification"]
+    assert not missing_ev["notify_reporter"]
+
+    # 4. Maintainer records delivery evidence and marks needs-verification -> pings reporter, drops awaiting-release
+    record = issue(("triage/accepted", "kind/bug", "awaiting-release", "needs-verification"), body=delivery_body())
+    verify = policy.plan(
+        record,
+        facts((event("awaiting-release", time=T0), event("needs-verification", time=T1))),
+        VERIFY_CATALOG,
+        now=WINDOW_CLOSES - timedelta(seconds=1),
+    )
+    assert verify["stage"] == "needs-verification"
+    assert verify["add"] == [] and verify["remove"] == ["awaiting-release"]
+    assert verify["notify_reporter"] and verify["notification_action"] is not None
+    assert not verify["close"]
+
+    # 5. 14 days pass with no reply -> asks maintainer to close, does not ping reporter, does not close
+    record = issue(("triage/accepted", "kind/bug", "needs-verification"), body=delivery_body())
+    expired = policy.plan(
+        record,
+        facts((event("needs-verification", time=T1),)),
+        VERIFY_CATALOG,
+        now=WINDOW_CLOSES,
+    )
+    assert expired["stage"] == "needs-verification"
+    assert expired["add"] == [] and expired["remove"] == []
+    assert not expired["notify_reporter"] and not expired["close"]
+    assert "reply window closed on 2026-10-16" in expired["comment"]
+
+    # 6. Reporter replies Still broken -> removes ONLY needs-verification, never writes needs-triage/needs-human/triage/accepted/kind/*
+    rejected = policy.plan(
+        record,
+        facts((event("needs-verification", time=T1),), (reply("Still broken"),)),
+        VERIFY_CATALOG,
+    )
+    assert rejected["stage"] is None
+    assert rejected["add"] == []
+    assert rejected["remove"] == ["needs-verification"]
+    assert not rejected["notify_reporter"] and not rejected["close"]
+    assert "still broken" in rejected["comment"].lower()
+    assert final_labels(record, rejected) == {"triage/accepted", "kind/bug"}
+
+    # 7. Next sweep after bot removed needs-verification is idempotent (no label writes)
+    after_removal = issue(("triage/accepted", "kind/bug"), body=delivery_body())
+    sweep = policy.plan(
+        after_removal,
+        facts(
+            (
+                event("needs-verification", time=T1),
+                event("needs-verification", "github-actions[bot]", "Bot", time="2026-10-02T12:05:00Z", action="unlabeled"),
+            ),
+            (reply("Still broken"),),
+        ),
+        VERIFY_CATALOG,
+    )
+    assert sweep["add"] == [] and sweep["remove"] == []
+    assert sweep["comment"] == rejected["comment"]
+
+    # 8. Maintainer ships a second fix and reporter confirms fixed -> closes as completed
+    t3 = "2026-10-20T10:00:00Z"
+    t4 = "2026-10-20T12:00:00Z"
+    record2 = issue(("triage/accepted", "kind/bug", "needs-verification"), body=delivery_body())
+    confirmed = policy.plan(
+        record2,
+        facts(
+            (event("needs-verification", time=T1), event("needs-verification", time=t3)),
+            (reply("Still broken", time=T2), reply("Confirmed fixed", time=t4)),
+        ),
+        VERIFY_CATALOG,
+    )
+    assert confirmed["stage"] == "needs-verification"
+    assert confirmed["close"] is True
+    assert confirmed["add"] == [] and confirmed["remove"] == []
+
+
+def test_verify_after_ship_sync_catalog_only_syncs_verify_labels():
+    client = policy.GitHub("projectbluefin/common", VERIFY_CATALOG)
+    client.writes_authorized = True
+    calls = []
+
+    def fake_request(method, path, body=None, *, pages=False):
+        calls.append((method, path, body))
+        if method == "GET" and path.startswith("repos/projectbluefin/common/labels"):
+            return [
+                {"name": "triage/accepted", "color": "000000", "description": "Prow"},
+                {"name": "kind/bug", "color": "000000", "description": "Prow"},
+            ]
+        return {}
+
+    client.request = fake_request
+    client.sync_catalog(VERIFY_CATALOG, apply=True)
+    writes = [(method, path, body["name"]) for method, path, body in calls if method != "GET"]
+    assert {name for _, _, name in writes} == policy.VERIFY_STAGES
+    assert not any(policy.is_prow_owned_label(name) for _, _, name in writes)
+
+
+@pytest.mark.parametrize("add,remove", [
+    (["triage/accepted"], []),
+    (["kind/bug"], []),
+    (["needs-triage"], []),
+    (["needs-human"], []),
+    ([], ["triage/accepted"]),
+    ([], ["kind/bug"]),
+    ([], ["hold"]),
+])
+def test_verify_after_ship_apply_hard_guard_refuses_prow_or_non_verify_writes(add, remove):
+    client = policy.GitHub("projectbluefin/common", VERIFY_CATALOG)
+    client.writes_authorized = True
+    calls = []
+    client.request = lambda *args, **kwargs: calls.append((args, kwargs))
+    record = issue(("triage/accepted", "kind/bug", "needs-verification"))
+    result = {
+        "number": record["number"],
+        "add": add,
+        "remove": remove,
+        "comment": None,
+        "notify_reporter": False,
+        "notification_action": None,
+        "request_id": None,
+        "close": False,
+        "stage": "needs-verification",
+    }
+    with pytest.raises(ValueError, match="verify-after-ship mode refuses to write labels"):
+        client.apply(record, facts(), result)
+    assert calls == []
+
+
+def test_verify_after_ship_collect_skips_pr_and_closed_api_fetches():
+    client = policy.GitHub("projectbluefin/common", VERIFY_CATALOG)
+    calls = []
+    client.request = lambda *args, **kwargs: calls.append((args, kwargs))
+    pr_record = {
+        "number": 99,
+        "state": "open",
+        "html_url": "https://github.com/projectbluefin/common/pull/99",
+        "labels": [{"name": "kind/bug"}, {"name": "awaiting-release"}],
+        "pull_request": {"url": "https://api.github.com/repos/projectbluefin/common/pulls/99"},
+    }
+    collected, collected_facts = client.collect(99, record=pr_record)
+    assert collected == pr_record
+    assert collected_facts == {"comments": [], "timeline": [], "permissions": {}, "linked_prs": []}
+    assert calls == []
