@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -48,7 +49,9 @@ def test_divergence_stops_promotion_and_disarms_existing_pr(tmp_path):
     output.touch()
     calls = tmp_path / "calls"
     comments = tmp_path / "comments"
-    comments.touch()
+    marker = f"<!-- promotion-divergence {source} {target} -->"
+    # An outsider posting the marker first must not suppress the warning comment.
+    comments.write_text(json.dumps([{"user": {"login": "outsider"}, "body": marker}]))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gh = bin_dir / "gh"
@@ -58,8 +61,8 @@ case "$1 $2" in
   "pr list") echo 42 ;;
   "pr view") printf 'PR_node\\ttrue\\n' ;;
   "api graphql") if [[ "$*" == *'query('* ]]; then echo queue; fi ;;
-  "api --paginate") cat "$COMMENTS" ;;
-  "pr comment") printf '%s\\n' "${@: -1}" >> "$COMMENTS" ;;
+  "api --paginate") jq -r "${@: -1}" "$COMMENTS" ;;
+  "pr comment") jq --arg body "${@: -1}" '. + [{user: {login: "github-actions[bot]"}, body: $body}]' "$COMMENTS" > "$COMMENTS.new" && mv "$COMMENTS.new" "$COMMENTS" ;;
 esac
 ''')
     gh.chmod(0o755)
@@ -75,6 +78,7 @@ esac
     assert "--disable-auto" in calls.read_text()
     assert "dequeuePullRequest" in calls.read_text()
     assert "target-only change" in comments.read_text()
+    assert calls.read_text().count("pr comment") == 1
     subprocess.run(["bash", "-c", stop["run"]], cwd=repo, env=env, capture_output=True, text=True, check=True)
     assert calls.read_text().count("pr comment") == 1
 
