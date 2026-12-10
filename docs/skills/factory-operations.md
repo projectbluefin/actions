@@ -362,6 +362,15 @@ secrets are separate namespaces) and the step fails with
 as `client-id: ${{ secrets.MERGERAPTOR_APP_ID }}` — use `client-id`, not the deprecated `app-id`
 input, for consistency across workflows.
 
+**An App token's permissions come from its own step, not from the workflow `permissions:` block.**
+A workflow or job-level `permissions:` entry grants `github.token` only. An App token holds exactly
+the `permission-*` inputs passed to `create-github-app-token`, so a token that both reads files and
+files an issue must request both scopes: `permission-contents: read` for the fetch and
+`permission-issues: write` before any step running `gh issue create` uses it as `GH_TOKEN`. The
+failure is invisible until the check has something to report — a scheduled workflow whose alerting
+path has never run stays green while it cannot file. `tests/test_app_token_issue_permissions.py`
+asserts the pairing for every workflow in this repo.
+
 ### Output
 
 The workflow always prints a markdown summary table to stdout and `$GITHUB_STEP_SUMMARY`, even when no
