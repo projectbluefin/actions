@@ -176,11 +176,11 @@ The `compression-format` input controls `--compression-format` on `podman push`.
 
 For chunkah-based images that need to migrate existing registry layers from `gzip` to `zstd:chunked` (for example bluefin-lts), expose a `force-compression` input and conditionally append `--force-compression` inside the push loop via an env-backed shell flag.
 
-Capture the pushed digest with `skopeo inspect --no-tags ... | jq -r '.Digest'` after the push instead of doing a second `podman push --digestfile` upload.
+Capture the pushed digest with `--digestfile` on the single `sudo buildah push`, then `chown` the root-written file to the runner user. Never read it back from the mutable tag: a stale registry read returns the previous image's digest, which then gets signed.
 
 Before the user-space registry login, restore ownership of `/run/user/$(id -u)/containers` if it exists. Earlier `sudo podman login` calls in consuming workflows can leave root-owned auth files there and break the later unprivileged login. Keep this as an opt-out input (`fix-auth-permissions`, default `true`) so callers can disable it when unnecessary.
 
-Alias tags are applied server-side via `skopeo copy` (no re-upload).
+Alias tags are applied server-side via `skopeo copy` from `@<digest>` (no re-upload).
 
 Retry logic: outer `while` loop up to `max-attempts` (default 3), with `retry-wait-seconds` (default 15s) between attempts. The inner `podman push` also carries `--retry 5 --retry-delay 30s`.
 

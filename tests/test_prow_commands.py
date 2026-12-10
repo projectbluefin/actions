@@ -447,3 +447,12 @@ def test_upstream_config_cannot_reenable_operational_kind(catalog, event):
     api = FixtureGitHub(catalog, event)
     api.config["labels"]["kind"]["values"].append("tech-debt")
     assert not prow.prepare(event, catalog, api)["execute"]
+
+
+@pytest.mark.parametrize("body", ["/kind bug", "/triage accepted", "/hold", "/help"])
+def test_verify_after_ship_catalog_skips_prow_wrapper_without_api_calls(catalog, event, body):
+    catalog["mode"] = "verify-after-ship"
+    event["comment"]["body"] = body
+    api = FixtureGitHub(catalog, event)
+    assert prow.prepare(event, catalog, api) is None
+    assert api.calls == []

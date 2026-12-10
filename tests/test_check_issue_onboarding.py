@@ -500,3 +500,165 @@ def test_constrained_prow_wrapper_is_not_a_competing_broad_writer(consumer):
     save(consumer[0], ".github/workflows/wrapper.yml", {"on": {"issue_comment": {}}, "jobs": {
         "commands": {"steps": [{"uses": "projectbluefin/actions/prow-labels@v1"}]}}})
     assert failures(consumer) == ""
+
+
+@pytest.fixture
+def verify_consumer(tmp_path):
+    definition = {"color": "fbca04", "description": "Verify-after-ship lifecycle label"}
+    catalog = {
+        "repository": "projectbluefin/example",
+        "display_name": "Example",
+        "comment_marker": "<!-- example-lifecycle:v1 -->",
+        "mode": "verify-after-ship",
+        "delivery": {"type": "image"},
+        "stages": {
+            "awaiting-release": deepcopy(definition),
+            "needs-verification": {"color": "c2e0c6", "description": "Reporter verifies published fix"},
+        },
+        "labels": {},
+        "retired_stages": [],
+        "standing_issues": [],
+        "label_aliases": {},
+        "main_ci_workflows": [".github/workflows/ci.yml"],
+    }
+    # Matches org Prow repos: keeps required Automation preference consent dropdown, may use GitHub issue type or kind/bug
+    form = {
+        "name": "Bug report",
+        "description": "Report a problem",
+        "type": "Bug",
+        "body": [
+            {"type": "dropdown", "id": "automation", "attributes": {
+                "label": "Automation preference", "options": ["Human interaction only", "Machine analysis is welcome", "No preference"]},
+             "validations": {"required": True}},
+            {"type": "textarea", "id": "problem", "attributes": {"label": "What happened?"}, "validations": {"required": True}},
+        ],
+    }
+    caller = {
+        "name": "Issue lifecycle",
+        "on": {
+            "issues": {"types": ["reopened", "edited", "labeled", "unlabeled"]},
+            "issue_comment": {"types": ["created"]},
+            "schedule": [{"cron": "17 * * * *"}],
+            "workflow_dispatch": {"inputs": {"apply": {"type": "boolean", "default": False}}},
+        },
+        "permissions": {},
+        "jobs": {
+            "reconcile": {
+                "if": "github.repository == 'projectbluefin/example'",
+                "permissions": {"contents": "read", "actions": "read", "issues": "write", "pull-requests": "write"},
+                "uses": "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml@v1",
+                "with": {"apply": False},
+            },
+        },
+    }
+    prow_workflow = {
+        "name": "Prow",
+        "on": {"issue_comment": {"types": ["created"]}, "workflow_dispatch": {}},
+        "jobs": {
+            "prow": {"uses": "projectbluefin/.project/.github/workflows/prow-run.yml@" + "b" * 40},
+            "label-sync": {
+                "uses": "cncf/prow-github-actions/.github/workflows/prow.yml@" + "a" * 40,
+                "with": {"jobs": "label-sync"},
+            },
+        },
+    }
+    chooser = {
+        "blank_issues_enabled": True,
+        "contact_links": [{
+            "name": "Example issue lifecycle",
+            "url": "https://github.com/projectbluefin/example/blob/main/docs/lifecycle.md",
+        }],
+    }
+    save(tmp_path, ".github/issue-policy.json", catalog)
+    save(tmp_path, ".github/ISSUE_TEMPLATE/bug-report.yml", form)
+    save(tmp_path, ".github/ISSUE_TEMPLATE/config.yml", chooser)
+    save(tmp_path, ".github/workflows/issue-lifecycle.yml", caller)
+    save(tmp_path, ".github/workflows/prow.yml", prow_workflow)
+    document = tmp_path / "docs/lifecycle.md"
+    document.parent.mkdir()
+    document.write_text(
+        "A maintainer records image delivery. The reporter verifies the installed fix.\n"
+        "Image: delivered image and digest\nFix revision: full commit\nRelease/build: published run\nVerify: update and reproduce\n"
+    )
+    return tmp_path, catalog, form, caller
+
+
+def test_verify_after_ship_caller_coexists_with_cncf_prow_github_actions(verify_consumer):
+    assert failures(verify_consumer) == ""
+
+
+@pytest.mark.parametrize("reference, direct", [
+    ("cncf/prow-github-actions/.github/workflows/prow.yml@" + "a" * 40, False),
+    ("cncf/prow-github-actions@" + "a" * 40, True),
+    ("CNCF/prow-github-actions@v3.5.0", True),
+])
+def test_verify_after_ship_accepts_direct_and_reusable_cncf_prow(verify_consumer, reference, direct):
+    job = {"steps": [{"uses": reference}]} if direct else {"uses": reference}
+    save(verify_consumer[0], ".github/workflows/prow.yml", {"on": {"issue_comment": {}}, "jobs": {"prow": job}})
+    assert failures(verify_consumer) == ""
+
+
+def test_verify_after_ship_accepts_kind_and_needs_human_intake_labels_and_opt_in_workflow(verify_consumer):
+    workspace, _, form, _ = verify_consumer
+    form.pop("type", None)
+    form["labels"] = ["needs-human", "kind/bug"]
+    save(workspace, ".github/ISSUE_TEMPLATE/bug-report.yml", form)
+    save(workspace, ".github/workflows/issue-intake-opt-in.yml", {
+        "on": {"issues": {"types": ["opened"]}},
+        "jobs": {"opt-in": {"steps": [{"run": "gh issue edit 1 --remove-label needs-human"}]}},
+    })
+    assert failures(verify_consumer) == ""
+
+
+@pytest.mark.parametrize("label", ["awaiting-release", "needs-verification"])
+def test_verify_after_ship_refuses_delivery_labels_in_intake_forms(verify_consumer, label):
+    workspace, _, form, _ = verify_consumer
+    form["labels"] = ["kind/bug", label]
+    save(workspace, ".github/ISSUE_TEMPLATE/bug-report.yml", form)
+    assert "remove delivery or protected operational intake labels" in failures(verify_consumer)
+
+
+@pytest.mark.parametrize("label", ["awaiting-release", "needs-verification"])
+def test_verify_after_ship_refuses_competing_verify_stage_writer(verify_consumer, label):
+    save(verify_consumer[0], ".github/workflows/other.yml", {
+        "on": {"issues": {"types": ["labeled"]}},
+        "jobs": {"other": {"steps": [{"run": f"gh issue edit 1 --add-label {label}"}]}},
+    })
+    assert "independently mutates lifecycle stages" in failures(verify_consumer)
+
+
+def test_verify_after_ship_refuses_prow_config_or_inputs_touching_verify_stages(verify_consumer):
+    workspace = verify_consumer[0]
+    save(workspace, ".github/prow.yaml", {"labels": {"labels": [{"name": "needs-verification"}]}})
+    assert "do not configure awaiting-release or needs-verification in Prow" in failures(verify_consumer)
+    (workspace / ".github/prow.yaml").unlink()
+    save(workspace, ".github/workflows/prow.yml", {
+        "on": {"issue_comment": {}},
+        "jobs": {
+            "prow": {
+                "uses": "cncf/prow-github-actions/.github/workflows/prow.yml@" + "a" * 40,
+                "with": {"prow-commands": "/label awaiting-release"},
+            },
+        },
+    })
+    assert "references verify-after-ship labels in Prow" in failures(verify_consumer)
+
+
+@pytest.mark.parametrize("change", [
+    lambda c: c["stages"].update({"triage/accepted": {"color": "8fc951", "description": "Prow"}}),
+    lambda c: c["labels"].update({"kind/bug": {"color": "d73a4a", "description": "Prow"}}),
+])
+def test_verify_after_ship_onboarding_rejects_prow_owned_labels_in_catalog(verify_consumer, change):
+    workspace, catalog, _, _ = verify_consumer
+    change(catalog)
+    save(workspace, ".github/issue-policy.json", catalog)
+    assert ".github/issue-policy.json" in failures(verify_consumer)
+
+
+def test_verify_after_ship_still_requires_automation_preference_dropdown(verify_consumer):
+    workspace, _, form, _ = verify_consumer
+    form["body"] = [field for field in form["body"] if field["id"] != "automation"]
+    save(workspace, ".github/ISSUE_TEMPLATE/bug-report.yml", form)
+    assert "require one single-choice Automation preference dropdown" in failures(verify_consumer)
+    (workspace / ".github/ISSUE_TEMPLATE/bug-report.yml").unlink()
+    assert "add native issue forms with a required Automation preference field" in failures(verify_consumer)

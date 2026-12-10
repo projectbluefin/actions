@@ -601,6 +601,7 @@ Do not use this skill to:
 - Steps missing `shell: bash`.
 - Writing new scripts inside composite `run:` blocks when they exceed ~20 lines (extract to `scripts/` or a helper).
 - Using `github-token: ${{ secrets.GITHUB_TOKEN }}` without providing a default or supporting the caller's token.
+- Reading an image digest back from a mutable tag (`skopeo inspect :tag`) after a push: a stale registry read returns the previous image, which then gets signed. Take the digest from `buildah push --digestfile` and copy aliases from `@<digest>`.
 - Modifying action inputs or outputs without checking downstream compatibility in `docs/consumer-contract.yml`.
 
 ## Verification

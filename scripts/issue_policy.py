@@ -21,7 +21,11 @@ from uuid import uuid4
 
 ACTION_REPOSITORY = "projectbluefin/actions"
 ACTION_REF = "v1"
-STAGES = {"needs-triage", "triage/needs-information", "triage/accepted", "awaiting-release", "needs-verification"}
+VERIFY_STAGES = {"awaiting-release", "needs-verification"}
+STAGES = {"needs-triage", "triage/needs-information", "triage/accepted"} | VERIFY_STAGES
+MODES = {"full", "verify-after-ship"}
+PROW_OWNED_LABELS = {"needs-triage", "needs-kind", "hold", "blocked", "lgtm", "approved"}
+PROW_OWNED_PREFIXES = ("triage/", "kind/", "area/", "priority/")
 SOURCE_FILES = ("scripts/issue_policy.py", "scripts/issue_status.py", "issue-lifecycle/action.yml",
                 "scripts/prow_commands.py", "prow-labels/action.yml",
                 ".github/workflows/reusable-issue-lifecycle.yml")
@@ -43,6 +47,17 @@ class MainCIPending(RuntimeError):
     """Main CI is still running: nothing is authorized, and the event is deferred."""
 
 
+def lifecycle_mode(catalog):
+    """Return the catalog ownership mode: 'full' (default) or 'verify-after-ship'."""
+    return catalog.get("mode", "full")
+
+
+def is_prow_owned_label(name):
+    """True for labels owned by upstream Prow (org prow.yaml)."""
+    lower = name.lower()
+    return lower in PROW_OWNED_LABELS or lower.startswith(PROW_OWNED_PREFIXES)
+
+
 def protected_labels(catalog):
     """Exact operator-owned names, compared like GitHub labels, never managed here."""
     return {name.lower() for name in catalog.get("protected_labels", [])}
@@ -55,7 +70,14 @@ def validate_catalog(catalog, repository=None):
         raise ValueError("Invalid or prohibited catalog repository")
     if repository is not None and repository != repo:
         raise ValueError(f"Catalog only writes {repo}; repository mismatch")
-    if set(catalog.get("stages", {})) != STAGES:
+    mode = catalog.get("mode", "full")
+    if not isinstance(mode, str) or mode not in MODES:
+        raise ValueError("Catalog mode must be full or verify-after-ship")
+    verify_only = mode == "verify-after-ship"
+    expected_stages = VERIFY_STAGES if verify_only else STAGES
+    if not isinstance(catalog.get("stages"), dict) or set(catalog.get("stages", {})) != expected_stages:
+        if verify_only:
+            raise ValueError("verify-after-ship catalog must define only awaiting-release and needs-verification stages")
         raise ValueError("Catalog must define the five lifecycle stages")
     if not isinstance(catalog.get("display_name"), str) or not catalog["display_name"].strip():
         raise ValueError("Catalog requires display_name")
@@ -63,10 +85,16 @@ def validate_catalog(catalog, repository=None):
         raise ValueError("Catalog requires a unique hidden comment_marker")
     if catalog.get("delivery", {}).get("type") not in {"image", "release"}:
         raise ValueError("Catalog delivery.type must be image or release")
-    labels = catalog.get("labels", {})
-    required = {"kind/bug", "kind/feature", "kind/task", "needs-kind", "needs-human", "human-only", "tracking"}
-    if not required <= set(labels) or set(labels) & STAGES:
+    labels = catalog.get("labels", {} if verify_only else None)
+    if not isinstance(labels, dict):
         raise ValueError("Catalog is missing lifecycle gate/classification definitions")
+    if verify_only:
+        if labels:
+            raise ValueError("verify-after-ship catalog must not manage non-verification labels; leave Prow-owned labels to Prow")
+    else:
+        required = {"kind/bug", "kind/feature", "kind/task", "needs-kind", "needs-human", "human-only", "tracking"}
+        if not required <= set(labels) or set(labels) & STAGES:
+            raise ValueError("Catalog is missing lifecycle gate/classification definitions")
     for name, definition in (catalog["stages"] | labels).items():
         if not isinstance(name, str) or not name or not isinstance(definition, dict) or set(definition) != {"color", "description"}:
             raise ValueError("Invalid catalog label definition")
@@ -78,14 +106,19 @@ def validate_catalog(catalog, repository=None):
     unmanaged = protected_labels(catalog)
     if len(unmanaged) != len(signals) or unmanaged & {name.lower() for name in catalog["stages"] | labels}:
         raise ValueError("protected_labels must be unique and outside managed catalog definitions")
-    retired = catalog.get("retired_stages")
+    retired = catalog.get("retired_stages", [] if verify_only else None)
     if not isinstance(retired, list) or any(not isinstance(n, str) or not n for n in retired) or set(retired) & set(catalog["stages"] | labels) or any(name.lower() in unmanaged for name in retired):
         raise ValueError("Retired labels must not overlap canonical definitions or protected operational labels")
-    if not isinstance(catalog.get("standing_issues"), list) or any(type(n) is not int or n < 1 for n in catalog["standing_issues"]):
+    if verify_only and retired:
+        raise ValueError("verify-after-ship catalog cannot retire external or Prow-owned labels")
+    standing = catalog.get("standing_issues", [] if verify_only else None)
+    if not isinstance(standing, list) or any(type(n) is not int or n < 1 for n in standing):
         raise ValueError("Invalid standing issue numbers")
-    aliases = catalog.get("label_aliases")
+    aliases = catalog.get("label_aliases", {} if verify_only else None)
     if not isinstance(aliases, dict):
         raise ValueError("Catalog requires explicit label_aliases")
+    if verify_only and aliases:
+        raise ValueError("verify-after-ship catalog cannot alias or rewrite external or Prow-owned labels")
     protected = STAGES | {"blocked", "hold", "needs-human", "human-only", "needs-kind", "tracking", "lgtm", "automerge"} | unmanaged
     for old, new in aliases.items():
         if not isinstance(old, str) or not old or old.lower() in protected or old.startswith(("agent/", "hive/")) or old in set(catalog["stages"] | labels):
@@ -93,6 +126,8 @@ def validate_catalog(catalog, repository=None):
         if new is not None and (new not in labels or new.lower() in protected or not new.startswith(("kind/", "area/"))):
             raise ValueError("Aliases may only map descriptive labels, never grant a lifecycle stage or gate")
     sources = catalog.get("kind_sources", {})
+    if verify_only and sources:
+        raise ValueError("verify-after-ship catalog cannot map kind_sources; Prow owns kind labels")
     if not isinstance(sources, dict) or any(
         old not in labels or old.startswith("kind/") or not isinstance(new, str)
         or new not in labels or not new.startswith("kind/")
@@ -100,6 +135,8 @@ def validate_catalog(catalog, repository=None):
     ):
         raise ValueError("kind_sources must map existing operational labels to catalog kinds")
     gates = catalog.get("gate_labels", [])
+    if verify_only and gates:
+        raise ValueError("verify-after-ship catalog cannot manage gate_labels")
     if not isinstance(gates, list) or any(not isinstance(name, str) or name not in labels for name in gates):
         raise ValueError("gate_labels must name existing independent catalog labels")
     for field_type in ("bug_fields", "feature_fields"):
@@ -119,6 +156,8 @@ def validate_catalog(catalog, repository=None):
     ):
         raise ValueError("main_ci_workflows must name repository-owned CI workflow paths")
     intake_rules = catalog.get("intake_rules", [])
+    if verify_only and intake_rules:
+        raise ValueError("verify-after-ship catalog cannot define intake_rules; Prow owns intake labels")
     if not isinstance(intake_rules, list) or len(intake_rules) > 64:
         raise ValueError("intake_rules must be a bounded list of descriptive metadata rules")
     protected_intake = protected | set(retired) | set(gates) | {"ai-fix-requested"}
@@ -303,6 +342,138 @@ def _intake_labels(record, catalog):
     return wanted
 
 
+def _plan_verify_after_ship(record, facts, catalog, *, quiet=False, now=None):
+    """Plan transitions when Prow owns triage/kind and lifecycle owns only verify-after-ship.
+
+    Never adds or removes any label outside VERIFY_STAGES (awaiting-release,
+    needs-verification). All Prow-owned labels (triage/*, kind/*, area/*,
+    priority/*, needs-triage, needs-kind, hold, blocked, lgtm, approved) remain
+    untouched.
+    """
+    original = labels_of(record)
+    if "pull_request" in record or record["number"] in catalog.get("standing_issues", []):
+        return {
+            "number": record["number"],
+            "add": [],
+            "remove": sorted(original & VERIFY_STAGES),
+            "comment": None,
+            "notify_reporter": False,
+            "notification_action": None,
+            "request_id": None,
+            "close": False,
+            "stage": None,
+        }
+    if record.get("state") == "closed":
+        return {
+            "number": record["number"],
+            "add": [],
+            "remove": [],
+            "comment": None,
+            "notify_reporter": False,
+            "notification_action": None,
+            "request_id": None,
+            "close": False,
+            "stage": None,
+        }
+
+    timeline = facts.get("timeline", [])
+    human_events = [authorized_stage_event(timeline, facts, label) for label in sorted(VERIFY_STAGES)]
+    decision = max((e for e in human_events if e), key=event_order, default=None)
+    if not decision:
+        return {
+            "number": record["number"],
+            "add": [],
+            "remove": sorted(original & VERIFY_STAGES),
+            "comment": None,
+            "notify_reporter": False,
+            "notification_action": None,
+            "request_id": None,
+            "close": False,
+            "stage": None,
+        }
+
+    body = record.get("body") or ""
+    evidence = delivery_evidence(body, catalog)
+    requested = decision["label"]["name"]
+    stage = (
+        requested
+        if requested != "needs-verification" or evidence
+        else "awaiting-release"
+    )
+    desired = {stage}
+    close = False
+    verification_timed_out = False
+    verification_deadline = None
+    verification_rejected = False
+    verify_event = (
+        authorized_stage_event(timeline, facts, "needs-verification")
+        if stage == "needs-verification"
+        else None
+    )
+
+    if stage == "needs-verification":
+        marker = catalog["comment_marker"]
+        actor = record.get("user", {}).get("login")
+        comments = facts.get("comments", [])
+        responses = [
+            c
+            for c in comments
+            if c.get("user", {}).get("type") == "User"
+            and c.get("user", {}).get("login") == actor
+            and marker not in (c.get("body") or "")
+            and re.match(r"^\s*(?:confirmed fixed|still broken)\b", c.get("body") or "", re.I)
+            and verify_event
+            and c.get("created_at", "") > verify_event.get("created_at", "")
+        ]
+        response = max(
+            responses, key=lambda c: (c.get("created_at", ""), c.get("id", 0)), default=None
+        )
+        if response and re.match(r"^\s*still broken\b", response["body"], re.I):
+            desired = set()
+            verification_rejected = True
+            stage = None
+        elif response:
+            close = True
+        elif verify_event and now is not None:
+            deadline = verification_reply_deadline(verify_event)
+            verification_deadline = deadline.date().isoformat()
+            verification_timed_out = verification_expired(verify_event, now)
+
+    request_event = verify_event if stage == "needs-verification" else None
+    request_id = request_identity(request_event, record)
+    context = {
+        "stage": stage,
+        "approved": True,
+        "tracking": False,
+        "human_only": False,
+        "automatic_gate": True,
+        "missing": [],
+        "requester": "reporter",
+        "delivery_evidence": evidence,
+        "close": close,
+        "request_event": request_event,
+        "request_id": request_id,
+        "kind_ambiguous": False,
+        "kind": set(),
+        "active_gate_labels": [],
+        "verification_timed_out": verification_timed_out,
+        "verification_deadline": verification_deadline,
+        "verification_rejected": verification_rejected,
+    }
+    rendered = status_report(record, facts, catalog, context)
+    return {
+        "number": record["number"],
+        "add": sorted(desired - original),
+        "remove": sorted((original & VERIFY_STAGES) - desired),
+        "comment": None if quiet else rendered["comment"],
+        "notify_reporter": False if quiet else rendered["notify_reporter"],
+        "notification_action": None if quiet else rendered["notification_action"],
+        "request_id": request_id,
+        "close": False if quiet else close,
+        "stage": stage,
+    }
+
+
 def plan(record, facts, catalog, *, migrate=False, labels_only=False, now=None):
     """Return a proposed public label/comment/state transition without performing I/O.
 
@@ -313,6 +484,8 @@ def plan(record, facts, catalog, *, migrate=False, labels_only=False, now=None):
     if now is not None and now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     quiet = migrate or labels_only
+    if lifecycle_mode(catalog) == "verify-after-ship":
+        return _plan_verify_after_ship(record, facts, catalog, quiet=quiet, now=now)
     original = labels_of(record)
     aliases = catalog["label_aliases"] if migrate else {}
     alias_remove = original & set(aliases)
@@ -634,9 +807,11 @@ class GitHub:
             raise ValueError("Issue transferred outside configured repository; no writes permitted")
         if record.get("number") != number:
             raise ValueError("Collected record number differs from the requested target")
-        if quiet and (record.get("state") == "closed" or "pull_request" in record):
-            # Quiet historical/PR plans use only state/labels; never invent grants.
-            # Preserve every list record and re-read freshness before any apply.
+        if (quiet or lifecycle_mode(self.catalog) == "verify-after-ship") and (
+            record.get("state") == "closed" or "pull_request" in record
+        ):
+            # Quiet historical/PR plans (and verify-after-ship PRs/closed issues)
+            # use only state/labels; never invent grants or comment on PRs.
             return record, {"comments": [], "timeline": [], "permissions": {}, "linked_prs": []}
         comments = self.request("GET", root + "/comments?per_page=100", pages=True)
         timeline = self.request("GET", root + "/timeline?per_page=100", pages=True)
@@ -801,13 +976,17 @@ class GitHub:
         self.writes_authorized = True
 
     def sync_catalog(self, catalog, apply):
+        verify_only = lifecycle_mode(catalog) == "verify-after-ship"
+        managed = catalog["stages"] if verify_only else (catalog["stages"] | catalog["labels"])
         current = {
             label["name"]: label
             for label in self.request(
                 "GET", f"repos/{self.repo}/labels?per_page=100", pages=True
             )
         }
-        for name, definition in (catalog["stages"] | catalog["labels"]).items():
+        for name, definition in managed.items():
+            if verify_only and (name not in VERIFY_STAGES or is_prow_owned_label(name)):
+                raise ValueError(f"verify-after-ship mode refuses to sync label {name!r}")
             have = current.get(name)
             if have and all(
                 have.get(key) == value for key, value in definition.items()
@@ -827,6 +1006,16 @@ class GitHub:
                 )
 
     def apply(self, record, facts, result):
+        if lifecycle_mode(self.catalog) == "verify-after-ship":
+            forbidden = sorted(
+                label
+                for label in (*result["add"], *result["remove"])
+                if label not in VERIFY_STAGES or is_prow_owned_label(label)
+            )
+            if forbidden:
+                raise ValueError(
+                    f"verify-after-ship mode refuses to write labels outside {sorted(VERIFY_STAGES)}: {forbidden}"
+                )
         marker = self.catalog["comment_marker"]
         # Re-read immediately before writing; abandon a stale plan rather than overwrite a human.
         fresh = self.request("GET", f"repos/{self.repo}/issues/{record['number']}")
@@ -1026,8 +1215,9 @@ def main(argv=None):
         }
         for entry in entries
     ]
+    obsolete = set(catalog.get("retired_stages", [])) | set(catalog.get("label_aliases", {}))
     legacy_changes = any(
-        set(entry["plan"]["remove"]) & (set(catalog["retired_stages"]) | set(catalog["label_aliases"]))
+        set(entry["plan"]["remove"]) & obsolete
         for entry in output
     )
     if args.apply and (args.migrate or args.retire_labels or legacy_changes):
@@ -1082,9 +1272,9 @@ def main(argv=None):
             "GET", f"repos/{args.repo}/issues?state=all&per_page=100", pages=True
         )
         stale = [
-            (i["number"], sorted(labels_of(i) & (set(catalog["retired_stages"]) | set(catalog["label_aliases"]))))
+            (i["number"], sorted(labels_of(i) & obsolete))
             for i in remaining
-            if labels_of(i) & (set(catalog["retired_stages"]) | set(catalog["label_aliases"]))
+            if labels_of(i) & obsolete
         ]
         if stale:
             raise RuntimeError(
@@ -1097,7 +1287,7 @@ def main(argv=None):
                 "GET", f"repos/{args.repo}/labels?per_page=100", pages=True
             )
         }
-        for name in set(catalog["retired_stages"]) | set(catalog["label_aliases"]):
+        for name in obsolete:
             if name in definitions:
                 github.request(
                     "DELETE", f"repos/{args.repo}/labels/{quote(name, safe='')}"

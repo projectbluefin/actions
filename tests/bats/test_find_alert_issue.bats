@@ -18,6 +18,8 @@
 #   - a newline in the title cannot start its own workflow command
 #   - matching works across paginated responses
 #   - the requested issue state reaches the API call
+#   - a failed API call fails the step instead of reporting "no issue"
+#   - a newline in the author cannot start its own workflow command
 
 setup() {
   SCRIPT="${BATS_TEST_DIRNAME}/../../actions/find-alert-issue/find_alert_issue.sh"
@@ -210,4 +212,34 @@ output_issue_number() {
   grep -q 'repos/projectbluefin/actions/issues?state=open&per_page=100' "${MOCK_DIR}/gh_calls"
   grep -q -- '--paginate' "${MOCK_DIR}/gh_calls"
   grep -q -- '--slurp' "${MOCK_DIR}/gh_calls"
+}
+
+@test "fails the step when the issues API call fails" {
+  # An empty issue_number tells the caller to open a new alert issue, so a
+  # lookup that could not read the issues must fail, not report "none".
+  cat > "${MOCK_DIR}/gh" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${MOCK_DIR}/gh_calls"
+echo "HTTP 502: Bad Gateway" >&2
+exit 1
+MOCK
+  chmod +x "${MOCK_DIR}/gh"
+
+  run bash "$SCRIPT"
+
+  [ "$status" -ne 0 ]
+  [ -f "${MOCK_DIR}/gh_calls" ]
+  [ "$(grep -c '^issue_number=' "$GITHUB_OUTPUT")" = 0 ]
+}
+
+@test "does not let a newline in the author start its own workflow command" {
+  export AUTHOR=$'github-actions[bot]\n::error::spoofed'
+  write_pages "[[$(issue_json 3 "$TITLE" 'github-actions[bot]')]]"
+
+  run bash "$SCRIPT"
+
+  [ "$status" -eq 0 ]
+  [ -z "$(output_issue_number)" ]
+  [[ "$output" == *"No issue created by"* ]]
+  [[ "$output" != *$'\n'"::error::spoofed"* ]]
 }
