@@ -4,6 +4,14 @@ on:
   schedule:
     - cron: '0 4 * * 1'  # Mondays 04:00 UTC
   workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Preview only. Set to false to delete — only after the package Admin grant and the preview list review."
+        type: choice
+        options:
+          - "true"
+          - "false"
+        default: "true"
 
 permissions: {}
 
@@ -17,6 +25,19 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       packages: write  # ghcr-cleanup deletes package versions with GITHUB_TOKEN
+    env:
+      # Scheduled runs always preview; a manual dispatch may go live with
+      # dry-run=false once the package permission is granted. A choice input is
+      # a string, so `false` survives the `||` fallback.
+      GHCR_CLEANUP_DRY_RUN: ${{ inputs.dry-run || 'true' }}
+      # Tags that must survive every rule: the floating channel tags, their
+      # dated release builds (`<stream>-<fedora>.<YYYYMMDD>`, `<stream>-<YYYYMMDD>`),
+      # the bare dated build, the Fedora-version aliases a promote or rollback
+      # points at, and the full commit-SHA tags Dakota promotes and rolls back
+      # by (`dakota/.github/workflows/execute-release.yml` source_tag,
+      # `rollback-stable.yml` skopeo inspect). One regex because use-regex is
+      # on; safe-regex2 rejects nested quantifiers, so no group is quantified.
+      GHCR_CLEANUP_KEEP_TAGS: '^(latest|stable|stable-daily|gts|lts|testing|beta)$|^(latest|stable|stable-daily|gts|lts|testing|beta)-[0-9]+$|^(latest|stable|stable-daily|gts|lts|testing|beta)-[0-9]+\.[0-9]{8}$|^[0-9]+$|^[0-9]+\.[0-9]{8}$|^[0-9]+-[0-9]+$|^[0-9]+-[0-9]+\.[0-9]{8}$|^[0-9a-f]{40}$'
     steps:
       - name: Prune old images — bluefin family
         uses: $/bootc-build/ghcr-cleanup
@@ -25,6 +46,9 @@ jobs:
           older-than: 90 days
           keep-n-tagged: 7
           keep-n-untagged: 7
+          exclude-tags: ${{ env.GHCR_CLEANUP_KEEP_TAGS }}
+          use-regex: true
+          dry-run: ${{ env.GHCR_CLEANUP_DRY_RUN }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Prune old images — dakota family
@@ -34,6 +58,9 @@ jobs:
           older-than: 90 days
           keep-n-tagged: 7
           keep-n-untagged: 7
+          exclude-tags: ${{ env.GHCR_CLEANUP_KEEP_TAGS }}
+          use-regex: true
+          dry-run: ${{ env.GHCR_CLEANUP_DRY_RUN }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Prune old images — common
@@ -43,4 +70,7 @@ jobs:
           older-than: 90 days
           keep-n-tagged: 7
           keep-n-untagged: 7
+          exclude-tags: ${{ env.GHCR_CLEANUP_KEEP_TAGS }}
+          use-regex: true
+          dry-run: ${{ env.GHCR_CLEANUP_DRY_RUN }}
           github-token: ${{ secrets.GITHUB_TOKEN }}

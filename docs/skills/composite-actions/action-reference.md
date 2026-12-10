@@ -366,6 +366,21 @@ Contract-frozen in `docs/consumer-contract.yml`; shell logic covered by
 
 Thin wrapper around `dataaxiom/ghcr-cleanup-action`. Deletes untagged/old images older than `older-than` (default: 90 days), keeping at least `keep-n-tagged` and `keep-n-untagged` (both default: 7).
 
+| Input | Default | Description |
+|---|---|---|
+| `packages` | — (required) | Comma-separated GHCR package names. |
+| `older-than` | `90 days` | Age threshold for deletion. |
+| `keep-n-tagged` | `7` | Newest tagged images to keep. |
+| `keep-n-untagged` | `7` | Newest untagged images to keep. |
+| `exclude-tags` | `""` | Tags never deleted. Comma-separated wildcards, or one regular expression when `use-regex` is `true`. Excluding a tag protects its whole image: platform children, signatures and attestations are kept with it. |
+| `use-regex` | `false` | Read `exclude-tags` as one regular expression instead of comma-separated wildcards. |
+| `dry-run` | `false` | Log every deletion without performing it. |
+| `github-token` | — (required) | Token with `packages: write`; deleting also needs the workflow's repository to hold the package Admin role. |
+
+**Preview before the first live run.** Set `dry-run: true`. The action's log lists every version it would delete (`deleting package id … tag: …`), grouped per package, and its job summary has the per-package counts. Review that list before granting the package permission that deletion needs.
+
+**Keep release tags.** `exclude-tags` must cover everything a promote or rollback can point at: the floating channel tags (`latest`, `stable`, `stable-daily`, `gts`, `lts`, `testing`, `beta`), their dated release builds (`<stream>-<fedora>.<YYYYMMDD>`, `<stream>-<YYYYMMDD>`), the bare dated build, the Fedora-version aliases (`<fedora>`, `<fedora>-<version>`), and the full 40-character commit-SHA tags Dakota promotes and rolls back by (`source_tag` in `execute-release.yml`, the `skopeo inspect` target in `rollback-stable.yml`). `.github/workflows/ghcr-cleanup.yml` keeps the single regex for the org's packages. `safe-regex2` rejects nested quantifiers, so leave every group unquantified — write flat alternatives instead of an optional group around `+` or `{n}`.
+
 ---
 
 ## `detect-changes`
