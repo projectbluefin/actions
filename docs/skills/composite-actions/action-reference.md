@@ -491,7 +491,7 @@ Inputs:
 | `severity-threshold` | `CRITICAL` | Report vulnerabilities at this severity and above |
 | `exit-code` | `0` | Deprecated compatibility input; the action always exits `0` |
 | `ignore-unfixed` | `true` | Skip vulns with no available fix |
-| `ignore-file` | `""` | Optional workspace-relative Trivy ignore file; every entry must carry an expiry so it lapses unless re-reviewed (`CVE-ID exp:YYYY-MM-DD` in `.trivyignore`, `expired_at: YYYY-MM-DD` in `.trivyignore.yaml`). An entry without a valid expiry, or a missing file, fails the scan |
+| `ignore-file` | `""` | Optional workspace-relative Trivy ignore file; every entry must carry an expiry so it lapses unless re-reviewed (`CVE-ID exp:YYYY-MM-DD` in `.trivyignore`, `expired_at: YYYY-MM-DD` in `.trivyignore.yaml`). When empty, Trivy still reads a root `.trivyignore` by default, so that file is checked the same way. An entry without a valid expiry, or a missing file, fails the scan |
 | `create-issue` | `false` | When `true`, file a GitHub issue if CRITICAL CVEs are detected |
 | `github-token` | required | Token for SARIF upload and fallback issue creation |
 | `gh-token` | `""` | Optional token override for `gh issue create` |

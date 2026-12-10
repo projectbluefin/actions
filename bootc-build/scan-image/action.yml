@@ -21,7 +21,7 @@ inputs:
     description: "Ignore vulnerabilities that have no available fix"
     default: "true"
   ignore-file:
-    description: "Optional path, relative to the workspace, to a reviewed Trivy ignore file (.trivyignore, or a single .trivyignore.yaml). Every entry must carry an expiry, so a suppression lapses unless re-reviewed: `CVE-ID exp:YYYY-MM-DD` in .trivyignore, or `expired_at: YYYY-MM-DD` in .trivyignore.yaml. Empty (default) keeps current behaviour. An entry without a valid expiry, or a path that does not exist, fails the scan."
+    description: "Optional path, relative to the workspace, to a reviewed Trivy ignore file (.trivyignore, or a single .trivyignore.yaml). Every entry must carry an expiry, so a suppression lapses unless re-reviewed: `CVE-ID exp:YYYY-MM-DD` in .trivyignore, or `expired_at: YYYY-MM-DD` in .trivyignore.yaml. Empty (default) passes no ignore file, but Trivy then reads ./.trivyignore if the workspace has one, so that file is checked the same way. An entry without a valid expiry, or a path that does not exist, fails the scan."
     required: false
     default: ""
   create-issue:
@@ -45,13 +45,21 @@ runs:
   steps:
     - name: Check every ignore entry has an expiry
       # A suppression without an expiry never lapses, so refuse the whole file
-      # rather than silently hide a finding forever.
-      if: inputs.ignore-file != ''
+      # rather than silently hide a finding forever. With ignore-file empty,
+      # trivy-action sets no ignore file and Trivy falls back to reading
+      # ./.trivyignore from the working directory (the caller's checkout), so
+      # that file gets the same check. Trivy has no default for the YAML form.
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
         IGNORE_FILE: ${{ inputs.ignore-file }}
-      run: python3 "${ACTION_PATH}/check_ignore_expiry.py" "${IGNORE_FILE}"
+      run: |
+        if [ -n "${IGNORE_FILE}" ]; then
+          python3 "${ACTION_PATH}/check_ignore_expiry.py" "${IGNORE_FILE}"
+        elif [ -f .trivyignore ]; then
+          echo "ignore-file is empty; Trivy reads ./.trivyignore by default, so checking it."
+          python3 "${ACTION_PATH}/check_ignore_expiry.py" .trivyignore
+        fi
 
     - name: Compute Trivy DB cache key (daily rotation)
       id: trivy-date

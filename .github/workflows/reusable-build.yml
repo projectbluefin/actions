@@ -47,7 +47,7 @@ on:
         required: false
         type: string
       scan-ignore-file:
-        description: "Optional path in the caller repo to a reviewed Trivy ignore file passed to scan-image. Empty (default) keeps current behaviour."
+        description: "Optional path in the caller repo to a reviewed Trivy ignore file passed to scan-image. Empty (default) checks the caller repo's root ./.trivyignore, when present, for dated entries instead."
         default: ""
         required: false
         type: string
