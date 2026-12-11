@@ -117,11 +117,28 @@ the hook will flag it. Either SHA-pin the reference or add an explicit exemption
 
 | Field | Accepts "N/A"? | Requirement |
 |---|---|---|
-| `Consumer PR:` | ❌ No | Must identify a real `projectbluefin/{bluefin,dakota,common,chairlift}` consumer PR |
-| `Consumer CI run:` | ❌ No | Must identify that consumer's actual Actions run exercising the relevant change |
+| `Consumer PR:` | Only for release-only workflows | A real `projectbluefin/{bluefin,dakota,common,chairlift}` consumer PR URL, or `N/A — <reason>` when the diff is release-only (below) |
+| `Consumer CI run:` | Only for release-only workflows | That consumer's actual Actions run URL, or `N/A — <reason>` when the diff is release-only (below) |
 | `Out-of-org consumer impact:` | ✅ Yes | Any non-empty, non-`TODO`/`TBD` explanation (including "N/A — aurora/bazzite unaffected because...") |
 
-Even for additive-only changes (new optional input with a safe default), you still need to open a consumer PR and get a CI run number. The consumer CI run URL is what proves the action was exercised in a real workflow.
+**Release-only workflow exemption:** A workflow that creates or promotes a release cannot be
+exercised anywhere without publishing a release, so requiring a green consumer run would mean
+either publishing junk releases or leaving the check red forever. When every consumer-facing file
+in the diff is one of these, `Consumer PR:` and `Consumer CI run:` accept `N/A — <reason>`:
+
+- `.github/workflows/reusable-execute-release.yml`
+- `.github/workflows/reusable-promote-squash.yml`
+- `.github/workflows/reusable-release.yml`
+
+The reason must say why no consumer run can exercise the change and name what will verify it, for
+example the release run that follows merge and the tracking issue for the consumer-side follow-up.
+A bare `N/A`, `TODO`, or `TBD` is rejected, and so is `N/A` on a PR that also touches any other
+action or reusable workflow. The check decides this from the changed paths, not from the PR body.
+The allowlist lives in `.github/workflows/consumer-validation.yml`; keep both in sync.
+
+Even for additive-only changes (new optional input with a safe default) outside that set, you still
+need to open a consumer PR and get a CI run number. The consumer CI run URL is what proves the
+action was exercised in a real workflow.
 
 **Cross-fork PRs:** External contributor PRs from forks need a maintainer to approve the pending workflow run before CI executes. Use:
 ```bash
@@ -184,6 +201,17 @@ Out-of-org consumer impact: N/A — aurora/bazzite unaffected because ...
 
 Even for internal-only workflows (like `reusable-renovate.yml`), the CI check still requires real URLs. Open a consumer PR in bluefin targeting `testing` — this exercises the actions repo at `@v1` and satisfies the check.
 
+**Correct for a release-only workflow:**
+```markdown
+## Consumer validation
+
+Consumer PR: N/A — release-only workflow: its only caller (dakota) runs it from a workflow_dispatch release pipeline, and every run publishes a release.
+Consumer CI run: N/A — the next dakota release run verifies the change after merge; tracked in #NNN.
+Out-of-org consumer impact: N/A — aurora/bazzite do not call reusable-release.yml.
+```
+
+Keep each label and its reason on one line; the check reads the label line only.
+
 **How to create a consumer validation PR via API:**
 ```bash
 # Create branch in bluefin from testing
@@ -234,8 +262,8 @@ Do not use this skill to:
 1. **Assess blast radius**: Identify all consuming repositories (first-party and external) affected via the `@v1` floating tag.
 2. **Open a consumer PR**: In `projectbluefin/bluefin` (or designated consumer), open a PR targeting the `testing` branch using `@v1` action references.
 3. **Trigger and await CI**: Ensure the PR is ready for review (draft PRs in bluefin do not trigger CI workflows) and wait for a green CI run.
-4. **Record evidence**: Obtain the full URLs for the consumer PR and consumer CI run.
-5. **Populate actions PR template**: Insert the exact URLs into `Consumer PR:` and `Consumer CI run:`. Write a clear explanation in `Out-of-org consumer impact:` explaining why aurora and bazzite are safe.
+4. **Record evidence**: Obtain the full URLs for the consumer PR and consumer CI run. If the diff only touches a release-only workflow, record `N/A — <reason>` instead and say what will verify it after merge.
+5. **Populate actions PR template**: Insert the exact URLs (or the release-only `N/A — <reason>`) into `Consumer PR:` and `Consumer CI run:`. Write a clear explanation in `Out-of-org consumer impact:` explaining why aurora and bazzite are safe.
 6. **Verify CI passes**: Confirm that `.github/workflows/consumer-validation.yml` passes on your actions PR.
 
 ## Common Rationalizations
@@ -243,21 +271,23 @@ Do not use this skill to:
 | Rationalization | Reality |
 |---|---|
 | "My change is purely additive (new optional input), so no consumer PR is needed." | Additive changes can still break YAML parsing or introduce syntax bugs. CI check strictly enforces real URLs. |
-| "Writing 'N/A' for Consumer PR because it is an internal workflow." | Only `Out-of-org consumer impact` accepts N/A with rationale; Consumer PR and CI run require valid URLs. |
+| "Writing 'N/A' for Consumer PR because it is an internal workflow." | Only `Out-of-org consumer impact` accepts N/A for any change, and `Consumer PR`/`Consumer CI run` accept it only when the diff is release-only. Everything else requires valid URLs. |
+| "This touches a release-only workflow, so any reviewer can wave it through." | The check accepts N/A only when every consumer-facing file in the diff is in the release-only allowlist, and the body must say why and what verifies it. A PR that also touches any other action still needs real URLs. |
 | "The PR in bluefin is open as a draft; that's enough." | Draft PRs in bluefin do not trigger CI. The PR must be marked ready for review to generate a valid CI run. |
 | "I'll merge the actions PR first, then test in bluefin." | That breaks `@v1` for all consumers simultaneously if anything is wrong. Consumer validation MUST precede merging. |
 
 ## Red Flags
 
-- `N/A`, `TODO`, or `TBD` in `Consumer PR:` or `Consumer CI run:` fields in an action/workflow PR.
+- `N/A`, `TODO`, or `TBD` in `Consumer PR:` or `Consumer CI run:` outside the release-only case (where the reason must be a real sentence, not a placeholder).
+- A release-only `N/A` on a PR that also changes a non-release action or reusable workflow; the check rejects it and the reviewer should too.
 - Citing a bluefin branch without an actual PR or without an executed workflow run ID.
 - Assuming an external consumer like aurora or bazzite will automatically report breaking changes before merge.
 - Merging to `main` without verifying that the consumer PR's CI run completed successfully.
 
 ## Verification
 
-- [ ] A valid consumer PR URL is present in `Consumer PR:` (`https://github.com/projectbluefin/.../pull/<id>`).
-- [ ] A valid completed consumer workflow run URL is present in `Consumer CI run:` (`https://github.com/projectbluefin/.../actions/runs/<id>`).
-- [ ] The referenced consumer CI run is green (all jobs passed).
+- [ ] A valid consumer PR URL is present in `Consumer PR:` (`https://github.com/projectbluefin/.../pull/<id>`), or a reasoned `N/A` when every consumer-facing change is release-only.
+- [ ] A valid completed consumer workflow run URL is present in `Consumer CI run:` (`https://github.com/projectbluefin/.../actions/runs/<id>`), or a reasoned `N/A` for the same release-only case.
+- [ ] The referenced consumer CI run is green (all jobs passed) when a URL is used.
 - [ ] `Out-of-org consumer impact:` provides concrete rationale for why downstream external images will not break.
 - [ ] The automated `consumer-validation.yml` check passes on the actions PR.
