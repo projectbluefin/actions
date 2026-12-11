@@ -35,14 +35,12 @@ jobs:
           requires_validation=false
           release_only_only=true
 
-          # Workflows that create or promote a release have no non-publishing
-          # path: a real consumer run publishes a release. docs/skills/
-          # consumer-validation.md allows "N/A — <reason>" for these, but only
-          # when every consumer-facing file in the diff is one of them.
+          # A workflow that creates a release has no non-publishing path: a
+          # real consumer run publishes a release. docs/skills/
+          # consumer-validation.md allows "N/A — <reason>" for it, but only
+          # when every consumer-facing file in the diff is that workflow.
           is_release_only_workflow() {
             case "$1" in
-              .github/workflows/reusable-execute-release.yml|\
-              .github/workflows/reusable-promote-squash.yml|\
               .github/workflows/reusable-release.yml)
                 return 0
                 ;;

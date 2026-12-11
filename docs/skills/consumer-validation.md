@@ -121,13 +121,11 @@ the hook will flag it. Either SHA-pin the reference or add an explicit exemption
 | `Consumer CI run:` | Only for release-only workflows | That consumer's actual Actions run URL, or `N/A — <reason>` when the diff is release-only (below) |
 | `Out-of-org consumer impact:` | ✅ Yes | Any non-empty, non-`TODO`/`TBD` explanation (including "N/A — aurora/bazzite unaffected because...") |
 
-**Release-only workflow exemption:** A workflow that creates or promotes a release cannot be
-exercised anywhere without publishing a release, so requiring a green consumer run would mean
-either publishing junk releases or leaving the check red forever. When every consumer-facing file
-in the diff is one of these, `Consumer PR:` and `Consumer CI run:` accept `N/A — <reason>`:
+**Release-only workflow exemption:** `reusable-release.yml` creates a release, so it cannot be
+exercised anywhere without publishing one; requiring a green consumer run would mean either
+publishing junk releases or leaving the check red forever. When every consumer-facing file in the
+diff is that workflow, `Consumer PR:` and `Consumer CI run:` accept `N/A — <reason>`:
 
-- `.github/workflows/reusable-execute-release.yml`
-- `.github/workflows/reusable-promote-squash.yml`
 - `.github/workflows/reusable-release.yml`
 
 The reason must say why no consumer run can exercise the change and name what will verify it, for

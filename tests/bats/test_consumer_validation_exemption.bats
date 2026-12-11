@@ -135,7 +135,7 @@ EOF
 	[[ "${output}" == *"Consumer validation evidence found."* ]]
 }
 
-@test "two release-only workflows still accept the reasoned N/A" {
+@test "a release workflow outside the allowlist still requires real URLs" {
 	write_body <<'EOF'
 Consumer PR: N/A — release-only workflow: no non-publishing path exists.
 Consumer CI run: N/A — the next release run verifies it after merge.
@@ -143,7 +143,8 @@ Out-of-org consumer impact: N/A — out-of-org images do not call it.
 EOF
 	run_check "dtg01100" "${RELEASE_ONLY_FILE}
 .github/workflows/reusable-execute-release.yml"
-	[ "${status}" -eq 0 ]
+	[ "${status}" -eq 1 ]
+	[[ "${output}" == *"Consumer PR must contain"* ]]
 }
 
 @test "a non-release workflow still requires real URLs" {
