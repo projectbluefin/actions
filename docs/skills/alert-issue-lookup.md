@@ -55,6 +55,11 @@ Applies to any repository in the org, not just `projectbluefin/actions`.
    The caller job needs `issues: read` (the alert step already has
    `issues: write`). Pass `token:` only for a non-default token that can read
    issues on the repository.
+   The action retries the read-only listing a few times (3 attempts, two
+   seconds apart) before failing, so a brief GitHub 5xx does not drop the
+   alert. Every attempt failing still fails the step: an unreadable list is
+   never reported as "no issue". Never wrap the lookup in `continue-on-error`
+   or read an empty output from a failed step as "no issue exists".
 3. Use the output exactly as before:
 
    ```yaml
@@ -124,8 +129,9 @@ Applies to any repository in the org, not just `projectbluefin/actions`.
 - `bats tests/bats/test_find_alert_issue.bats` passes; it covers a stranger's
   issue listed first, a stranger-only title, a same-titled PR, two trusted
   matches, a custom author, prefix/regex titles, an empty author, pagination,
-  a newline in the title or author, the state passed to the API, and a failed
-  API call failing the step instead of reporting no issue.
+  a newline in the title or author, the state passed to the API, a failed
+  API call failing the step instead of reporting no issue, and a transient
+  failure retried into a successful lookup (#840).
 - `node --test tests/node/design_enforcement.test.mjs tests/node/workflow_author_lookup.test.mjs`
   passes; it executes the real `actions/github-script` workflow steps and the
   `design-enforcement` action against outsider-authored comments and issues.
