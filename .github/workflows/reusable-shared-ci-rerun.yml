@@ -70,8 +70,10 @@ jobs:
           fi
 
           # Open incidents are issues authored by hivecommons-hive whose title
-          # starts with [shared-ci]. The check they broke is the first bullet of
-          # the body's "## Affected checks" section, with backticks stripped.
+          # starts with [shared-ci]. The check they broke is the body's
+          # "- Check:" bullet, with backticks stripped and any trailing note
+          # ("red on main, ...") dropped; older incidents without that bullet
+          # fall back to the first bullet of "## Affected checks".
           INCIDENTS=$(gh api --paginate \
             "repos/$REPO/issues?state=open&creator=app/hivecommons-hive&per_page=100" \
             | jq -r '
@@ -86,15 +88,30 @@ jobs:
                     else . end)
                 | .lines | join("\n");
 
+              def check_name:
+                sub("^[[:space:]]*[-*][[:space:]]+Check:[[:space:]]*"; "")
+                | sub("[[:space:]]+$"; "")
+                | (([capture("^`(?<name>[^`]+)`")] | .[0].name)
+                   // (sub("[,;(].*$"; "") | sub("[[:space:]]+$"; "")));
+
               def affected_check:
-                (.body // "")
-                | section("Affected checks")
-                | split("\n")
-                | map(select(test("^[[:space:]]*[-*][[:space:]]")))
-                | (.[0] // "")
-                | sub("^[[:space:]]*[-*][[:space:]]+"; "")
-                | gsub("`"; "")
-                | sub("[[:space:]]+$"; "");
+                (.body // "") as $body
+                | ($body
+                   | split("\n")
+                   | map(select(test("^[[:space:]]*[-*][[:space:]]+Check:[[:space:]]*")))
+                   | (.[0] // "")) as $bullet
+                | if $bullet != "" then ($bullet | check_name)
+                  else
+                    ($body
+                     | section("Affected checks")
+                     | split("\n")
+                     | map(select(test("^[[:space:]]*[-*][[:space:]]")))
+                     | (.[0] // "")
+                     | sub("^[[:space:]]*[-*][[:space:]]+"; "")
+                     | gsub("`"; "")
+                     | sub("[,;].*$"; "")
+                     | sub("[[:space:]]+$"; ""))
+                  end;
 
               .[]
               | select(.pull_request == null)

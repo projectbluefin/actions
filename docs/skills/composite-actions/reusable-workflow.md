@@ -126,8 +126,9 @@ How it decides:
 
 - Incidents are open issues authored by `hivecommons-hive[bot]` whose title starts with
   `[shared-ci]`; a matching issue from any other author is ignored.
-- The affected check is the first bullet of the incident body's `## Affected checks` section,
-  with backticks stripped.
+- The affected check is the incident body's `- Check:` bullet, with backticks stripped and any
+  trailing note (`red on main, ...`) dropped. Older incidents without that bullet fall back to
+  the first bullet of their `## Affected checks` section.
 - An incident is over only when the newest completed run of that check on the default branch
   started after the issue opened and concluded `success`.
 - A PR qualifies only when the newest check run on its head SHA concluded `failure` and its

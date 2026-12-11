@@ -11,6 +11,8 @@ Covered contract:
 * an incident whose check has not passed on the default branch yet is skipped,
 * an incident that ended re-runs the failed jobs of a PR failed after it opened,
   and leaves the ``<!-- hive-shared-ci-rerun-<n> -->`` marker comment,
+* the check name comes from the tracker's ``- Check:`` bullet, with a trailing
+  note dropped, and from ``## Affected checks`` for older incidents,
 * a PR already carrying that marker is skipped,
 * a PR whose check failed before the incident, or passed, is skipped,
 * a ``[shared-ci]`` issue by another author is ignored,
@@ -124,16 +126,21 @@ def incident(
     number: int = INCIDENT_NUMBER,
     author: str = "hivecommons-hive[bot]",
     created: str = INCIDENT_CREATED,
+    body: str | None = None,
 ) -> dict:
+    if body is None:
+        body = (
+            "<!-- hive-shared-ci-tracker -->\n"
+            "**Summary:** Rekor is down.\n\n"
+            "### Evidence\n\n"
+            f"- Check: `{CHECK}`\n"
+            "- Default branch: red on `main` since 10:00 UTC\n\n"
+            "### Next step\n\nRe-run after the service recovers.\n"
+        )
     return {
         "number": number,
         "title": f"[shared-ci] {CHECK} failing on every PR",
-        "body": (
-            "## Summary\n\nRekor is down.\n\n"
-            "## Affected checks\n\n"
-            f"- `{CHECK}`\n\n"
-            "## Details\n\nnot parsed\n"
-        ),
+        "body": body,
         "created_at": created,
         "user": {"login": author},
     }
@@ -419,6 +426,59 @@ def test_shared_ci_issue_from_another_author_is_ignored(tmp_path: Path):
     assert result.proc.returncode == 0, result.output
     assert result.reruns == []
     assert result.comments == []
+
+
+@pytest.mark.parametrize(
+    ("body", "check"),
+    [
+        (
+            "<!-- hive-shared-ci-tracker -->\n\n### Evidence\n\n"
+            "- Check: `Canary`, red on `main` and PRs #1, #2.\n",
+            "Canary",
+        ),
+        (
+            "## Evidence\n\nRekor is down.\n\n## Affected checks\n\n- `Canary`\n",
+            "Canary",
+        ),
+        (
+            "## Affected checks\n\n"
+            "- `pass1 / publish / publish`, `pass1 / publish0 / publish`\n",
+            "pass1 / publish / publish",
+        ),
+    ],
+    ids=["tracker-with-note", "affected-checks-section", "several-checks-on-one-bullet"],
+)
+def test_affected_check_is_read_from_each_incident_body_format(
+    tmp_path: Path, body: str, check: str
+):
+    result = run_workflow(
+        tmp_path,
+        issues=[incident(body=body)],
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            "main": [
+                check_run(
+                    started="2026-12-11T12:00:00Z",
+                    completed="2026-12-11T12:10:00Z",
+                    conclusion="success",
+                    run_id=100,
+                )
+            ],
+            "head-12": [
+                check_run(
+                    started="2026-12-11T10:05:00Z",
+                    completed="2026-12-11T10:15:00Z",
+                    conclusion="failure",
+                    run_id=200,
+                )
+            ],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert result.reruns == ["200"]
+    assert len(result.comments) == 1
+    assert f"Re-ran the failed `{check}` jobs" in result.comments[0]["body"]
 
 
 def test_refused_rerun_warns_and_continues_with_the_next_pr(tmp_path: Path):
