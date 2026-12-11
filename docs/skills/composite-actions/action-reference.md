@@ -247,7 +247,7 @@ rather than with podman/bootc policy.
 
 **Cosign verify scoping:** After the keyless image sign step, `cosign verify` runs immediately with `--certificate-identity-regexp` sourced from the `certificate-identity-regexp` input (default: `projectbluefin/(bluefin|dakota|common|aurora|actions)`). This is scoped to specific repos rather than the entire org to prevent a compromised org repo from passing verification. Callers outside the org must override the input with their own prefix.
 
-**Retry policy:** All four `cosign sign` invocations (image keyless, image key-based, SBOM keyless, SBOM key-based) are wrapped with `nick-fields/retry` — 3 attempts, 30s wait between attempts, 5 min timeout per attempt. This reduces unsigned-image publishes from transient Rekor/TUF connectivity failures.
+**Retry policy:** All four `cosign sign` invocations (image keyless, image key-based, SBOM keyless, SBOM key-based) use `nick-fields/retry` — up to 6 attempts, 60s apart, with a 5 min timeout per attempt. GitHub provenance and SBOM attestations run up to 3 times, waiting 60s and then 120s between attempts. The final failure remains fatal. In composite actions, inspect each step's `outcome` (before `continue-on-error` is applied) to decide whether to retry.
 
 **Known workaround:** `sudo chown -R "$(id -u):$(id -g)" "${HOME}/.sigstore"` is needed before cosign operations — the sigstore cache directory sometimes has wrong ownership on GitHub-hosted runners.
 
