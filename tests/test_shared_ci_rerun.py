@@ -1,0 +1,523 @@
+"""Executed coverage for the shared-CI rerun workflow.
+
+``.github/workflows/reusable-shared-ci-rerun.yml`` runs hourly in consumer
+repositories and re-runs the failed check on pull requests whose CI broke during
+a ``[shared-ci]`` incident. Nothing in this repository executes its inline shell
+(the job needs Actions write in the caller), so these tests extract the script
+and run it against a stand-in ``gh`` on ``PATH``.
+
+Covered contract:
+
+* an incident whose check has not passed on the default branch yet is skipped,
+* an incident that ended re-runs the failed jobs of a PR failed after it opened,
+  and leaves the ``<!-- hive-shared-ci-rerun-<n> -->`` marker comment,
+* the check name comes from the tracker's ``- Check:`` bullet, with a trailing
+  note dropped, and from ``## Affected checks`` for older incidents,
+* a PR already carrying that marker is skipped,
+* a PR whose check failed before the incident, or passed, is skipped,
+* a ``[shared-ci]`` issue by another author is ignored,
+* a refused rerun warns and the next PR is still processed.
+
+The extraction helper pins the job and step the tests depend on, so a rename
+fails loudly here instead of silently dropping coverage.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+yaml = pytest.importorskip("yaml")
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "reusable-shared-ci-rerun.yml"
+REPO = "projectbluefin/example"
+
+FAKE_GH = '''#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import sys
+
+root = pathlib.Path(os.environ["FAKE_GH_ROOT"])
+args = sys.argv[1:]
+with (root / "calls.jsonl").open("a", encoding="utf-8") as log:
+    log.write(json.dumps(args) + "\\n")
+fixtures = json.loads((root / "fixtures.json").read_text(encoding="utf-8"))
+
+
+def emit(obj):
+    print(json.dumps(obj))
+    raise SystemExit(0)
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    raise SystemExit(1)
+
+
+def api_url():
+    for arg in args:
+        if arg.startswith("repos/"):
+            return arg
+    fail(f"fake gh: no repos/ URL in {args!r}")
+
+
+if args[0] == "api":
+    url = api_url()
+    if "/commits/" in url and url.endswith("/check-runs"):
+        ref = url.split("/commits/", 1)[1].rsplit("/check-runs", 1)[0]
+        emit({"check_runs": fixtures["check_runs"].get(ref, [])})
+    if "/issues/" in url and "/comments" in url:
+        number = url.split("/issues/", 1)[1].split("?", 1)[0].split("/", 1)[0]
+        emit(fixtures.get("comments", {}).get(number, []))
+    if "/issues" in url:
+        emit(fixtures.get("issues", []))
+    emit({"default_branch": fixtures["default_branch"]})
+
+if args[0] == "pr" and args[1] == "list":
+    emit(fixtures.get("pulls", []))
+
+if args[0] == "run" and args[1] == "rerun":
+    run_id = args[2]
+    if run_id in fixtures.get("refuse_rerun_ids", []):
+        fail(f"HTTP 403: cannot rerun run {run_id}")
+    with (root / "reruns.jsonl").open("a", encoding="utf-8") as log:
+        log.write(run_id + "\\n")
+    raise SystemExit(0)
+
+if args[0] == "pr" and args[1] == "comment":
+    body = args[args.index("--body") + 1]
+    with (root / "comments.jsonl").open("a", encoding="utf-8") as log:
+        log.write(json.dumps({"pr": args[2], "body": body}) + "\\n")
+    raise SystemExit(0)
+
+fail(f"fake gh: unhandled arguments {args!r}")
+'''
+
+INCIDENT_NUMBER = 1470
+INCIDENT_CREATED = "2026-12-11T10:00:00Z"
+CHECK = "Canary"
+
+
+def workflow() -> dict:
+    assert WORKFLOW_PATH.is_file(), f"Workflow not found: {WORKFLOW_PATH}"
+    return yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+
+
+def job() -> dict:
+    jobs = workflow()["jobs"]
+    assert list(jobs) == ["rerun"], "expected one job named rerun"
+    return jobs["rerun"]
+
+
+def job_script() -> str:
+    steps = [step for step in job()["steps"] if "gh run rerun" in step.get("run", "")]
+    assert len(steps) == 1, "expected exactly one step that runs `gh run rerun`"
+    return steps[0]["run"]
+
+
+def incident(
+    *,
+    number: int = INCIDENT_NUMBER,
+    author: str = "hivecommons-hive[bot]",
+    created: str = INCIDENT_CREATED,
+    body: str | None = None,
+) -> dict:
+    if body is None:
+        body = (
+            "<!-- hive-shared-ci-tracker -->\n"
+            "**Summary:** Rekor is down.\n\n"
+            "### Evidence\n\n"
+            f"- Check: `{CHECK}`\n"
+            "- Default branch: red on `main` since 10:00 UTC\n\n"
+            "### Next step\n\nRe-run after the service recovers.\n"
+        )
+    return {
+        "number": number,
+        "title": f"[shared-ci] {CHECK} failing on every PR",
+        "body": body,
+        "created_at": created,
+        "user": {"login": author},
+    }
+
+
+def check_run(
+    *,
+    started: str,
+    completed: str | None,
+    conclusion: str | None,
+    run_id: int,
+) -> dict:
+    return {
+        "status": "completed" if completed else "in_progress",
+        "conclusion": conclusion,
+        "started_at": started,
+        "completed_at": completed,
+        "details_url": (
+            f"https://github.com/{REPO}/actions/runs/{run_id}/job/9"
+            if run_id is not None
+            else ""
+        ),
+    }
+
+
+class Run:
+    def __init__(self, tmp_path: Path, proc: subprocess.CompletedProcess):
+        self.tmp_path = tmp_path
+        self.proc = proc
+
+    @property
+    def output(self) -> str:
+        return self.proc.stdout + self.proc.stderr
+
+    def _lines(self, name: str) -> list[str]:
+        path = self.tmp_path / "fake" / name
+        if not path.exists():
+            return []
+        return [line for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+    @property
+    def reruns(self) -> list[str]:
+        return self._lines("reruns.jsonl")
+
+    @property
+    def comments(self) -> list[dict]:
+        return [json.loads(line) for line in self._lines("comments.jsonl")]
+
+
+def run_workflow(
+    tmp_path: Path,
+    *,
+    issues: list[dict] | None = None,
+    pulls: list[dict] | None = None,
+    check_runs: dict[str, list[dict]] | None = None,
+    comments: dict[str, list[dict]] | None = None,
+    refuse_rerun_ids: list[str] | None = None,
+    default_branch: str = "main",
+) -> Run:
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    (fake / "fixtures.json").write_text(
+        json.dumps(
+            {
+                "default_branch": default_branch,
+                "issues": issues if issues is not None else [incident()],
+                "pulls": pulls or [],
+                "check_runs": check_runs or {},
+                "comments": comments or {},
+                "refuse_rerun_ids": refuse_rerun_ids or [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH, encoding="utf-8")
+    gh.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_GH_ROOT": str(fake),
+        "REPO": REPO,
+        "GH_TOKEN": "fake-token",
+    }
+    proc = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-c", job_script()],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    return Run(tmp_path, proc)
+
+
+def test_workflow_grants_only_the_permissions_the_job_needs():
+    assert job()["permissions"] == {
+        "actions": "write",
+        "checks": "read",
+        "issues": "read",
+        "pull-requests": "write",
+        "contents": "read",
+    }
+    assert workflow()[True] == {"workflow_call": None}
+
+
+def test_workflow_checks_out_no_pull_request():
+    uses = [step.get("uses", "") for step in job()["steps"]]
+    assert not [use for use in uses if use.startswith("actions/checkout")]
+
+
+def test_incident_not_over_is_skipped(tmp_path: Path):
+    result = run_workflow(
+        tmp_path,
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            # The check last passed before the incident opened, so the outage
+            # may still be ongoing.
+            "main": [
+                check_run(
+                    started="2026-12-11T08:00:00Z",
+                    completed="2026-12-11T08:10:00Z",
+                    conclusion="success",
+                    run_id=100,
+                )
+            ],
+            "head-12": [
+                check_run(
+                    started="2026-12-11T10:05:00Z",
+                    completed="2026-12-11T10:15:00Z",
+                    conclusion="failure",
+                    run_id=200,
+                )
+            ],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert "not over" in result.output
+    assert result.reruns == []
+    assert result.comments == []
+
+
+def test_ended_incident_reruns_the_failed_pr_check_and_marks_it(tmp_path: Path):
+    result = run_workflow(
+        tmp_path,
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            "main": [
+                check_run(
+                    started="2026-12-11T12:00:00Z",
+                    completed="2026-12-11T12:10:00Z",
+                    conclusion="success",
+                    run_id=100,
+                )
+            ],
+            "head-12": [
+                check_run(
+                    started="2026-12-11T10:05:00Z",
+                    completed="2026-12-11T10:15:00Z",
+                    conclusion="failure",
+                    run_id=200,
+                )
+            ],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert result.reruns == ["200"]
+    assert len(result.comments) == 1
+    comment = result.comments[0]
+    assert comment["pr"] == "12"
+    assert comment["body"].startswith(f"<!-- hive-shared-ci-rerun-{INCIDENT_NUMBER} -->")
+    assert (
+        "Re-ran the failed `Canary` jobs after shared-CI incident #1470 ended"
+        in comment["body"]
+    )
+    assert "`Canary` passed on main at 2026-12-11T12:10:00Z" in comment["body"]
+
+
+def test_pr_with_the_marker_is_skipped(tmp_path: Path):
+    result = run_workflow(
+        tmp_path,
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        comments={
+            "12": [{"body": f"<!-- hive-shared-ci-rerun-{INCIDENT_NUMBER} -->"}]
+        },
+        check_runs={
+            "main": [
+                check_run(
+                    started="2026-12-11T12:00:00Z",
+                    completed="2026-12-11T12:10:00Z",
+                    conclusion="success",
+                    run_id=100,
+                )
+            ],
+            "head-12": [
+                check_run(
+                    started="2026-12-11T10:05:00Z",
+                    completed="2026-12-11T10:15:00Z",
+                    conclusion="failure",
+                    run_id=200,
+                )
+            ],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert result.reruns == []
+    assert result.comments == []
+
+
+@pytest.mark.parametrize(
+    "pr_run",
+    [
+        # Failed before the incident opened: that belongs to an older incident.
+        check_run(
+            started="2026-12-11T09:00:00Z",
+            completed="2026-12-11T09:10:00Z",
+            conclusion="failure",
+            run_id=200,
+        ),
+        # Passed after it opened: nothing to re-run.
+        check_run(
+            started="2026-12-11T10:05:00Z",
+            completed="2026-12-11T10:15:00Z",
+            conclusion="success",
+            run_id=200,
+        ),
+    ],
+    ids=["failed-before-incident", "passed-after-incident"],
+)
+def test_pr_checks_that_do_not_need_a_rerun_are_skipped(tmp_path: Path, pr_run: dict):
+    result = run_workflow(
+        tmp_path,
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            "main": [
+                check_run(
+                    started="2026-12-11T12:00:00Z",
+                    completed="2026-12-11T12:10:00Z",
+                    conclusion="success",
+                    run_id=100,
+                )
+            ],
+            "head-12": [pr_run],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert result.reruns == []
+    assert result.comments == []
+
+
+def test_shared_ci_issue_from_another_author_is_ignored(tmp_path: Path):
+    result = run_workflow(
+        tmp_path,
+        issues=[incident(author="someone-else")],
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            "main": [
+                check_run(
+                    started="2026-12-11T12:00:00Z",
+                    completed="2026-12-11T12:10:00Z",
+                    conclusion="success",
+                    run_id=100,
+                )
+            ],
+            "head-12": [
+                check_run(
+                    started="2026-12-11T10:05:00Z",
+                    completed="2026-12-11T10:15:00Z",
+                    conclusion="failure",
+                    run_id=200,
+                )
+            ],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert result.reruns == []
+    assert result.comments == []
+
+
+@pytest.mark.parametrize(
+    ("body", "check"),
+    [
+        (
+            "<!-- hive-shared-ci-tracker -->\n\n### Evidence\n\n"
+            "- Check: `Canary`, red on `main` and PRs #1, #2.\n",
+            "Canary",
+        ),
+        (
+            "## Evidence\n\nRekor is down.\n\n## Affected checks\n\n- `Canary`\n",
+            "Canary",
+        ),
+        (
+            "## Affected checks\n\n"
+            "- `pass1 / publish / publish`, `pass1 / publish0 / publish`\n",
+            "pass1 / publish / publish",
+        ),
+    ],
+    ids=["tracker-with-note", "affected-checks-section", "several-checks-on-one-bullet"],
+)
+def test_affected_check_is_read_from_each_incident_body_format(
+    tmp_path: Path, body: str, check: str
+):
+    result = run_workflow(
+        tmp_path,
+        issues=[incident(body=body)],
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            "main": [
+                check_run(
+                    started="2026-12-11T12:00:00Z",
+                    completed="2026-12-11T12:10:00Z",
+                    conclusion="success",
+                    run_id=100,
+                )
+            ],
+            "head-12": [
+                check_run(
+                    started="2026-12-11T10:05:00Z",
+                    completed="2026-12-11T10:15:00Z",
+                    conclusion="failure",
+                    run_id=200,
+                )
+            ],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert result.reruns == ["200"]
+    assert len(result.comments) == 1
+    assert f"Re-ran the failed `{check}` jobs" in result.comments[0]["body"]
+
+
+def test_refused_rerun_warns_and_continues_with_the_next_pr(tmp_path: Path):
+    result = run_workflow(
+        tmp_path,
+        pulls=[
+            {"number": 12, "headRefOid": "head-12"},
+            {"number": 13, "headRefOid": "head-13"},
+        ],
+        check_runs={
+            "main": [
+                check_run(
+                    started="2026-12-11T12:00:00Z",
+                    completed="2026-12-11T12:10:00Z",
+                    conclusion="success",
+                    run_id=100,
+                )
+            ],
+            "head-12": [
+                check_run(
+                    started="2026-12-11T10:05:00Z",
+                    completed="2026-12-11T10:15:00Z",
+                    conclusion="failure",
+                    run_id=200,
+                )
+            ],
+            "head-13": [
+                check_run(
+                    started="2026-12-11T10:06:00Z",
+                    completed="2026-12-11T10:16:00Z",
+                    conclusion="failure",
+                    run_id=201,
+                )
+            ],
+        },
+        refuse_rerun_ids=["200"],
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert "refused to re-run run 200" in result.output
+    assert result.reruns == ["201"]
+    assert [comment["pr"] for comment in result.comments] == ["13"]

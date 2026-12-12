@@ -30,6 +30,7 @@ Agent entry point for `projectbluefin/actions`. Load only the skill relevant to 
 | Assemble a multi-arch OCI manifest index | `docs/skills/composite-actions/action-reference.md` → "create-manifest" |
 | Understand chunkah rechunking | `docs/skills/composite-actions/action-reference.md` → "chunka" |
 | Author or modify the reusable build workflow | `docs/skills/composite-actions/reusable-workflow.md` |
+| Re-run failed PR checks after a `[shared-ci]` outage ends | `docs/skills/composite-actions/reusable-workflow.md` → "`reusable-shared-ci-rerun.yml`" |
 | Understand when to use `generate-tags` vs `just generate-build-tags` | `docs/skills/composite-actions/action-reference.md` → "generate-tags" + `docs/skills/composite-actions/reusable-workflow.md` → "Tag generation" |
 | Wire a consuming repo to the shared reusable workflow | `docs/skills/consumer-guide.md` |
 | Validate action changes against consumers before merge | `docs/skills/consumer-validation.md` |
