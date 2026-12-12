@@ -76,7 +76,14 @@ repository-owned. Lifecycle acceptance is not assignment or merge permission.
 2. Prefer the shared `reusable-issue-lifecycle.yml@v1` conductor from a thin
    local caller: it checks out the trusted default branch without persisting
    credentials, serializes Prow before lifecycle, repairs after Prow failure,
-   and uploads previews/archives. Direct incident callers use
+   and uploads previews/archives. Preview-stage callers instead use
+   `reusable-issue-lifecycle-preview.yml@v1`, the read-only counterpart: it
+   has no `apply` input and no write-capable job, so its callers grant only
+   read permissions. The split into two files is forced by GitHub, which
+   validates nested job permissions against the caller's grant at startup
+   even for jobs an `if:` would skip (and `inputs` is unavailable in job
+   permissions), so a read-only mode cannot live in the same file as the
+   write-capable reconcile job. Direct incident callers use
    `projectbluefin/actions/issue-lifecycle@v1` explicitly because workflow-token
    issue writes do not trigger another workflow. The composite's optional
    `workspace` is for candidate data checkouts in read-only consumer previews;
@@ -200,7 +207,40 @@ commits and archives structural preflight plus the real runtime's `apply=false`
 plans. During bootstrap only, a reviewed first-party candidate branch may supply
 this preview interface/runtime; the fixed repository and read-only permissions
 remain mandatory. Replace the preview interface with `@v1` after publication;
-production callers always use `reusable-issue-lifecycle.yml@v1`.
+apply-capable production callers use `reusable-issue-lifecycle.yml@v1`, and
+preview-stage callers use its read-only counterpart (next paragraphs).
+
+The production caller itself has two shapes, and the preflight accepts
+exactly these:
+
+- **Read-only preview:** calls `reusable-issue-lifecycle-preview.yml` with
+  contents, actions, issues and pull-requests all `read`, and no `apply`
+  input. This is the shape for every new preview-stage caller.
+- **Apply-capable:** calls `reusable-issue-lifecycle.yml` with
+  `apply: ${{ github.event_name != 'workflow_dispatch' || inputs.apply }}`
+  and the write set (contents/actions read, issues/pull-requests write).
+
+Read-only permissions on the apply-capable workflow are refused: GitHub
+will not even start such a run, because its nested write job exceeds the
+caller's grant regardless of `apply`. Enabling writes is therefore a
+caller change with three parts in one PR: switch `uses:` to
+`reusable-issue-lifecycle.yml`, restore the write set, and wire `apply`
+as above.
+
+Callers merged before the preview workflow existed may still declare the
+write set with `apply: false` on the apply-capable workflow; the preflight
+accepts that legacy shape for compatibility. Migrate such callers to the
+preview workflow when next touching them.
+
+For either reusable ref, the preflight accepts the managed `@v1` tag or an
+immutable pin to the exact commit the `v1` tag points to (resolved from the
+trusted Actions source at preflight time; a SHA that does not resolve to the
+released v1 tag, or cannot be resolved, is refused). Prefer the SHA pin for
+write-holding callers whose scanners require immutable refs; `@v1` remains
+accepted for callers already using it with an explicit scanner exception.
+The lifecycle engine independently re-verifies the running commit against
+the released `v1` tag before any write, so a stale pin fails closed at apply
+time rather than writing from unreleased code.
 
 The structural preflight rejects broad `cncf/prow-github-actions` reusable jobs
 and direct steps alongside a full-mode lifecycle caller. For full-mode callers,

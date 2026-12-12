@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 
@@ -25,7 +26,67 @@ except ImportError:
     print("ERROR: PyYAML is required; install pyyaml in the trusted runtime.", file=sys.stderr)
     raise SystemExit(1)
 
-PRODUCTION = "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml@v1"
+PRODUCTION_BASE = "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml"
+PRODUCTION = f"{PRODUCTION_BASE}@v1"
+PREVIEW_BASE = "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle-preview.yml"
+# GitHub validates nested job permissions against the caller's grant at
+# startup, even for jobs an `if:` would skip. A read-only preview caller
+# therefore cannot call the apply-capable workflow at all: it calls the
+# preview workflow, which contains no write-capable job, with the read-only
+# set. An apply-capable caller calls PRODUCTION with exactly the write set.
+WRITE_PERMISSIONS = {"contents": "read", "actions": "read", "issues": "write", "pull-requests": "write"}
+READ_ONLY_PERMISSIONS = {"contents": "read", "actions": "read", "issues": "read", "pull-requests": "read"}
+APPLY_EXPRESSION = "${{ github.event_name != 'workflow_dispatch' || inputs.apply }}"
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+# Sentinel distinguishing "resolve the released v1 tag" from an explicitly
+# unresolved (None) resolution in tests and offline runs.
+RESOLVE_RELEASED_V1 = object()
+
+
+def released_v1_commit():
+    """Resolve the managed v1 tag to its commit from trusted Actions source.
+
+    Prefers the local tag in this checkout; falls back to a read-only
+    ls-remote of the public Actions repository (the shallow candidate
+    checkouts used by the preview workflow carry no tags). Returns None when
+    neither works, so a SHA-pinned caller fails closed here; the lifecycle
+    engine re-verifies the running commit against the released v1 tag via
+    the API before any write.
+    """
+    trusted_root = Path(__file__).resolve().parents[1]
+    commands = [
+        ["git", "-C", str(trusted_root), "rev-parse", "--verify", "refs/tags/v1^{commit}"],
+        ["git", "-C", str(trusted_root), "ls-remote",
+         "https://github.com/projectbluefin/actions", "refs/tags/v1", "refs/tags/v1^{}"],
+    ]
+    for command in commands:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode != 0:
+            continue
+        peeled = None
+        plain = None
+        for line in result.stdout.splitlines():
+            parts = line.split()
+            if not parts or not COMMIT_SHA.fullmatch(parts[0]):
+                continue
+            if len(parts) == 1:
+                # rev-parse prints the resolved commit alone.
+                plain = parts[0]
+            elif parts[1].endswith("^{}"):
+                peeled = parts[0]
+            elif parts[1].endswith("refs/tags/v1"):
+                plain = parts[0]
+            elif plain is None:
+                plain = parts[0]
+        resolved = peeled or plain
+        if resolved:
+            return resolved
+    return None
+
+
 PREFERENCE_OPTIONS = {"Human interaction only", "Machine analysis is welcome", "No preference"}
 EVENTS = {
     "issues": {"opened", "reopened", "edited", "labeled", "unlabeled", "assigned", "unassigned", "closed"},
@@ -186,7 +247,7 @@ def check_delivery_documentation(workspace, chooser, catalog):
     return errors
 
 
-def check_caller(path, workflow, catalog):
+def check_caller(path, workflow, catalog, *, released_v1=RESOLVE_RELEASED_V1):
     errors = []
     events = on_events(workflow)
     if not isinstance(events, dict):
@@ -205,16 +266,39 @@ def check_caller(path, workflow, catalog):
     if not isinstance(apply, dict) or apply.get("type") != "boolean" or apply.get("default") is not False:
         errors.append(f"{path}: workflow_dispatch.inputs.apply must be boolean with default false; manual runs preview first")
     jobs = workflow.get("jobs", {})
-    lifecycle_jobs = [(name, job) for name, job in jobs.items() if isinstance(job, dict) and job.get("uses") == PRODUCTION] if isinstance(jobs, dict) else []
+
+    def lifecycle_kind(job):
+        uses = job.get("uses") if isinstance(job, dict) else None
+        if not isinstance(uses, str):
+            return None
+        for base, kind in ((PREVIEW_BASE, "preview"), (PRODUCTION_BASE, "lifecycle")):
+            if uses.startswith(f"{base}@"):
+                return kind, uses[len(base) + 1:]
+        return None
+
+    lifecycle_jobs = [(name, job) for name, job in jobs.items()
+                      if isinstance(job, dict) and lifecycle_kind(job)] if isinstance(jobs, dict) else []
     if len(lifecycle_jobs) != 1:
-        errors.append(f"{path}: use exactly one released {PRODUCTION} job; feature runtime refs are preview-only")
+        errors.append(f"{path}: use exactly one released {PRODUCTION} job, its exact v1 commit SHA, or the read-only {PREVIEW_BASE}@v1 job; feature runtime refs are preview-only")
         return errors
     name, job = lifecycle_jobs[0]
+    kind, ref = lifecycle_kind(job)
     prefix = f"{path}: jobs.{name}"
+    # The managed @v1 ref, or an immutable SHA pin of exactly the commit the
+    # v1 tag points to. A SHA that does not resolve to the released v1 tag
+    # (or cannot be resolved at all) fails closed; the engine re-verifies the
+    # running commit against the released tag before any write either way.
+    if ref == "v1":
+        pass
+    elif COMMIT_SHA.fullmatch(ref):
+        resolved_v1 = released_v1_commit() if released_v1 is RESOLVE_RELEASED_V1 else released_v1
+        if resolved_v1 is None:
+            errors.append(f"{prefix}: uses @{ref} pins a commit, but the released v1 tag could not be resolved from trusted Actions source; use @v1 or resolve v1 in the trusted runtime")
+        elif ref != resolved_v1:
+            errors.append(f"{prefix}: uses @{ref} does not resolve to the released v1 tag commit ({resolved_v1}); use @v1 or pin the current v1 commit")
+    else:
+        errors.append(f"{prefix}: use exactly one released {PRODUCTION} job, its exact v1 commit SHA, or the read-only {PREVIEW_BASE}@v1 job; feature runtime refs are preview-only")
     permission = job.get("permissions", workflow.get("permissions", {}))
-    required_permissions = {"contents": "read", "actions": "read", "issues": "write", "pull-requests": "write"}
-    if permission != required_permissions:
-        errors.append(f"{prefix}: grant only contents: read, actions: read, issues: write, pull-requests: write")
     repository_guard = f"github.repository == '{catalog['repository']}'"
     if str(job.get("if", "")).strip().removeprefix("${{").removesuffix("}}").strip() != repository_guard:
         errors.append(f"{prefix}: guard the production job with {repository_guard}")
@@ -222,9 +306,34 @@ def check_caller(path, workflow, catalog):
         errors.append(f"{prefix}: the shared production caller needs no secrets or caller steps")
     options = job.get("with", {})
     production_apply = options.get("apply") if isinstance(options, dict) else None
-    allowed_apply = {"${{ github.event_name != 'workflow_dispatch' || inputs.apply }}", False}
+    if kind == "preview":
+        # The preview workflow has no apply input and no write-capable job:
+        # any apply wiring, or any permission beyond the read-only set, is a
+        # contract error. Enabling writes means switching this job to
+        # PRODUCTION with the write set in the same change.
+        if production_apply not in (None, False):
+            errors.append(f"{prefix}: the read-only preview workflow cannot apply; remove apply, or call {PRODUCTION} with the write set to enable writes")
+        if permission != READ_ONLY_PERMISSIONS:
+            errors.append(f"{prefix}: grant only contents: read, actions: read, issues: read, pull-requests: read")
+        return errors
+    allowed_apply = {APPLY_EXPRESSION, False}
     if not isinstance(production_apply, (str, bool)) or production_apply not in allowed_apply:
         errors.append(f"{prefix}: apply must be false or ${{{{ github.event_name != 'workflow_dispatch' || inputs.apply }}}}; do not make manual previews write by default")
+    elif production_apply == APPLY_EXPRESSION:
+        # An apply-capable caller must hold the write set; read-only
+        # permissions would silently downgrade its writes at runtime.
+        if permission != WRITE_PERMISSIONS:
+            errors.append(f"{prefix}: grant only contents: read, actions: read, issues: write, pull-requests: write")
+    elif permission == READ_ONLY_PERMISSIONS:
+        # GitHub refuses to start a run whose nested write job exceeds the
+        # caller's grant, even when apply is false, so this shape can never
+        # run. Point preview-stage callers at the preview workflow instead.
+        errors.append(f"{prefix}: read-only permissions cannot call {PRODUCTION_BASE}; use {PREVIEW_BASE}@v1 (or its v1 commit SHA) for a read-only preview, or grant the write set")
+    elif permission != WRITE_PERMISSIONS:
+        # Legacy preview-stage callers merged before the preview workflow
+        # existed (chairlift) declare the write set with apply:false and
+        # stay accepted; migrate them to the preview workflow when touched.
+        errors.append(f"{prefix}: grant only contents: read, actions: read, issues: write, pull-requests: write")
     return errors
 
 
@@ -269,8 +378,14 @@ def competing_workflow(path, workflow, catalog):
     return errors
 
 
-def check_workspace(workspace, repository=None):
-    """Return actionable errors without running caller code or contacting GitHub."""
+def check_workspace(workspace, repository=None, *, released_v1=RESOLVE_RELEASED_V1):
+    """Return actionable errors without running caller code.
+
+    GitHub is contacted only to resolve the released v1 tag, and only when a
+    caller SHA-pins the reusable workflow; pass ``released_v1`` to supply (or
+    deliberately withhold, with None) that resolution in tests and offline
+    preflight runs.
+    """
     workspace = Path(workspace).resolve()
     errors = []
 
@@ -324,11 +439,11 @@ def check_workspace(workspace, repository=None):
             workflows.append((relative, workflow))
             errors.extend(competing_workflow(relative, workflow, catalog))
     callers = [(path, workflow) for path, workflow in workflows
-               if "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml@" in json.dumps(workflow)]
+               if f"{PRODUCTION_BASE}@" in json.dumps(workflow) or f"{PREVIEW_BASE}@" in json.dumps(workflow)]
     if len(callers) != 1:
-        errors.append(".github/workflows: provide exactly one thin reusable-issue-lifecycle.yml@v1 production caller; preview workflows are not production callers")
+        errors.append(".github/workflows: provide exactly one thin reusable-issue-lifecycle production caller (reusable-issue-lifecycle.yml@v1, its v1 commit SHA, or the read-only reusable-issue-lifecycle-preview.yml); preview workflows are not production callers")
     else:
-        errors.extend(check_caller(*callers[0], catalog))
+        errors.extend(check_caller(*callers[0], catalog, released_v1=released_v1))
     return errors
 
 
