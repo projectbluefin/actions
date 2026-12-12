@@ -259,6 +259,20 @@ jobs:
 
 This mode finds the latest successful build run for the requested stream, downloads the uploaded SBOM artifact, resolves the current image digest, and calls `bootc-build/create-release` to publish the GitHub Release. The reusable workflow owns the `production` environment gate and grants only `contents: write` plus `actions: read` to the image release job. Both image modes canonicalize the `image` input (strip a `docker://` prefix, lowercase) before any `skopeo` or Syft call, because OCI repository names must be lowercase and `github.repository_owner` preserves an owner's display case.
 
+**Bind the SBOM to the released image with `sbom_digest_binding`.** By default the newest successful build run and the image digest are resolved independently, so a build that finishes between promotion and release can publish its package inventory on an older image's release, and a failed artifact download becomes an empty SPDX placeholder. Set `sbom_digest_binding: true` to make the selection follow the image:
+
+```yaml
+    with:
+      stream_name: stable
+      build_workflow: build-image.yml
+      build_branch: main
+      sbom_artifact: sbom-finpilot
+      sbom_digest_binding: true
+      # ... other inputs
+```
+
+With binding on, the workflow resolves `<image>:<stream_name>` with `skopeo inspect`, lists up to 100 successful `<build_workflow>` runs on `<build_branch>`, and downloads each run's `<sbom_artifact>` until one contains an `image-digest` file whose content equals that digest. The matched digest is used for the release instructions. If the digest cannot be resolved, or no retained artifact carries it, the job fails before the release is created instead of publishing a placeholder, and the SBOM artifact download is no longer `continue-on-error`. The build workflow must write the pushed digest to `image-digest` at the artifact root and upload it inside the SBOM artifact (finpilot's `sbom` step does this); the separate `image-digest-*` artifacts uploaded by `reusable-build.yml` do not satisfy this contract. Leave the default (`false`) when the artifact has no `image-digest` file: binding on with no match fails the release.
+
 Image release notes also embed the latest testsuite desktop screenshot at:
 `https://projectbluefin.github.io/testsuite/screenshots/<slug>-smoke-latest.png`
 where `<slug>` is the image ref with the registry/org prefix removed and `:` replaced by `-`
