@@ -134,23 +134,46 @@ jobs:
             [ -n "${INCIDENT:-}" ] || continue
             echo "Incident #$INCIDENT: check '$CHECK' (opened $CREATED)"
 
-            # The incident is over only when the newest completed run of the
-            # check on the default branch started after the incident opened and
-            # concluded success. completed_at of that run is the proof timestamp;
-            # its started_at bounds which PR failures the incident can explain.
-            RUNS=$(gh api --method GET \
-              "repos/$REPO/commits/$DEFAULT_BRANCH/check-runs" \
-              -f "check_name=$CHECK" -f "per_page=100") || {
-                warn "Could not read check runs for '$CHECK' on $DEFAULT_BRANCH; skipping incident #$INCIDENT"
-                continue
-              }
+            # Runs of the check on every default-branch commit since the
+            # incident opened, so a later push does not hide the run that first
+            # proved recovery. With no newer commit, the tip carries them.
+            if ! COMMITS=$(gh api --method GET "repos/$REPO/commits" \
+              -f "sha=$DEFAULT_BRANCH" -f "since=$CREATED" -f "per_page=100"); then
+              warn "Could not list $DEFAULT_BRANCH commits since $CREATED; skipping incident #$INCIDENT"
+              continue
+            fi
+            SHAS=$(jq -r '.[].sha' <<<"$COMMITS")
+            [ -n "$SHAS" ] || SHAS=$DEFAULT_BRANCH
 
+            RUNS='[]'
+            for SHA in $SHAS; do
+              if ! SHA_RUNS=$(gh api --method GET \
+                "repos/$REPO/commits/$SHA/check-runs" \
+                -f "check_name=$CHECK" -f "per_page=100"); then
+                RUNS=''
+                break
+              fi
+              RUNS=$(jq -c --argjson acc "$RUNS" '$acc + [.check_runs[]?]' <<<"$SHA_RUNS")
+            done
+            if [ -z "$RUNS" ]; then
+              warn "Could not read check runs for '$CHECK' on $DEFAULT_BRANCH; skipping incident #$INCIDENT"
+              continue
+            fi
+
+            # The incident is over only when the newest completed run started
+            # after the incident opened concluded success. The outage ended
+            # where the trailing run of successes begins: that first success's
+            # completed_at is the proof timestamp, and its started_at bounds
+            # which PR failures the incident can explain. Later successes on
+            # main must not move the bound forward.
             PROVEN=$(jq -r --arg since "$CREATED" '
-              [ .check_runs[]?
+              [ .[]
                 | select(.status == "completed" and (.started_at // "") > $since) ]
-              | sort_by(.started_at // "")
-              | last
-              | select(.conclusion == "success")
+              | sort_by(.started_at // "") as $runs
+              | select(($runs | length) > 0 and ($runs | last | .conclusion) == "success")
+              | ([ range(0; $runs | length)
+                   | select($runs[.].conclusion != "success") ] | last // -1) as $miss
+              | $runs[$miss + 1]
               | [(.completed_at // .started_at // ""), (.started_at // "")]
               | @tsv
             ' <<<"$RUNS")

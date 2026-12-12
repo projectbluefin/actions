@@ -15,6 +15,8 @@ Covered contract:
   note dropped, and from ``## Affected checks`` for older incidents,
 * a PR already carrying that marker is skipped,
 * a PR whose check failed before the incident, or passed, is skipped,
+* recovery is bounded by the first pass of the default branch's trailing green
+  streak, across tip changes, so later passes do not widen it,
 * a ``[shared-ci]`` issue by another author is ignored,
 * a refused rerun warns and the next PR is still processed.
 
@@ -72,6 +74,8 @@ if args[0] == "api":
     if "/commits/" in url and url.endswith("/check-runs"):
         ref = url.split("/commits/", 1)[1].rsplit("/check-runs", 1)[0]
         emit({"check_runs": fixtures["check_runs"].get(ref, [])})
+    if url.endswith("/commits"):
+        emit(fixtures.get("commits") or [{"sha": fixtures["default_branch"]}])
     if "/issues/" in url and "/comments" in url:
         number = url.split("/issues/", 1)[1].split("?", 1)[0].split("/", 1)[0]
         emit(fixtures.get("comments", {}).get(number, []))
@@ -199,6 +203,7 @@ def run_workflow(
     comments: dict[str, list[dict]] | None = None,
     refuse_rerun_ids: list[str] | None = None,
     default_branch: str = "main",
+    commits: list[str] | None = None,
 ) -> Run:
     fake = tmp_path / "fake"
     fake.mkdir()
@@ -211,6 +216,7 @@ def run_workflow(
                 "check_runs": check_runs or {},
                 "comments": comments or {},
                 "refuse_rerun_ids": refuse_rerun_ids or [],
+                "commits": [{"sha": sha} for sha in commits or []],
             }
         ),
         encoding="utf-8",
@@ -404,6 +410,88 @@ def test_pr_checks_that_do_not_need_a_rerun_are_skipped(tmp_path: Path, pr_run: 
     assert result.proc.returncode == 0, result.output
     assert result.reruns == []
     assert result.comments == []
+
+
+def _main_run(started: str, conclusion: str, run_id: int) -> dict:
+    hour, minute = started[11:13], started[14:16]
+    return check_run(
+        started=started,
+        completed=f"2026-12-11T{hour}:{int(minute) + 5:02d}:00Z",
+        conclusion=conclusion,
+        run_id=run_id,
+    )
+
+
+def _pr_failure(started: str) -> dict:
+    return check_run(
+        started=started,
+        completed=started.replace(":00Z", ":30Z"),
+        conclusion="failure",
+        run_id=200,
+    )
+
+
+@pytest.mark.parametrize(
+    ("pr_started", "rerun"),
+    [("2026-12-11T12:30:00Z", False), ("2026-12-11T11:00:00Z", True)],
+    ids=["failed-between-main-successes", "failed-during-outage"],
+)
+def test_later_main_successes_do_not_move_the_recovery_bound(
+    tmp_path: Path, pr_started: str, rerun: bool
+):
+    result = run_workflow(
+        tmp_path,
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            "main": [
+                _main_run("2026-12-11T12:00:00Z", "success", 100),
+                _main_run("2026-12-11T13:00:00Z", "success", 101),
+            ],
+            "head-12": [_pr_failure(pr_started)],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert result.reruns == (["200"] if rerun else [])
+    if rerun:
+        assert "passed on main at 2026-12-11T12:05:00Z" in result.comments[0]["body"]
+
+
+def test_recovery_bound_survives_a_new_default_branch_tip(tmp_path: Path):
+    # The first recovery ran on an older commit; the tip only has a later pass.
+    result = run_workflow(
+        tmp_path,
+        commits=["tip-2", "tip-1"],
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            "tip-2": [_main_run("2026-12-11T13:00:00Z", "success", 101)],
+            "tip-1": [_main_run("2026-12-11T12:00:00Z", "success", 100)],
+            "head-12": [_pr_failure("2026-12-11T12:30:00Z")],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert result.reruns == []
+
+
+def test_recovery_bound_starts_after_the_last_main_failure(tmp_path: Path):
+    # A pass, then another failure: the outage only ended at the 12:30 pass.
+    result = run_workflow(
+        tmp_path,
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            "main": [
+                _main_run("2026-12-11T11:00:00Z", "success", 100),
+                _main_run("2026-12-11T11:30:00Z", "failure", 101),
+                _main_run("2026-12-11T12:30:00Z", "success", 102),
+            ],
+            "head-12": [_pr_failure("2026-12-11T12:00:00Z")],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert result.reruns == ["200"]
+    assert "passed on main at 2026-12-11T12:35:00Z" in result.comments[0]["body"]
 
 
 def test_shared_ci_issue_from_another_author_is_ignored(tmp_path: Path):
