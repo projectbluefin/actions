@@ -17,6 +17,7 @@ Covered contract:
 * a PR whose check failed before the incident, or passed, is skipped,
 * recovery is bounded by the first pass of the default branch's trailing green
   streak, across tip changes, so later passes do not widen it,
+* real-sized commit and check-run lists (past the 128 KiB argv limit) are read,
 * a ``[shared-ci]`` issue by another author is ignored,
 * a refused rerun warns and the next PR is still processed.
 
@@ -207,6 +208,7 @@ def run_workflow(
     default_branch: str = "main",
     commits: list[str] | None = None,
     base_commit: str | None = None,
+    commit_message: str = "",
 ) -> Run:
     fake = tmp_path / "fake"
     fake.mkdir()
@@ -219,7 +221,10 @@ def run_workflow(
                 "check_runs": check_runs or {},
                 "comments": comments or {},
                 "refuse_rerun_ids": refuse_rerun_ids or [],
-                "commits": [{"sha": sha} for sha in commits or []],
+                "commits": [
+                    {"sha": sha, "commit": {"message": commit_message}}
+                    for sha in commits or []
+                ],
                 "base_commit": [{"sha": base_commit}] if base_commit else [],
             }
         ),
@@ -497,6 +502,35 @@ def test_recovery_on_the_tip_from_before_the_incident_bounds_it(tmp_path: Path):
 
     assert result.proc.returncode == 0, result.output
     assert result.reruns == []
+
+
+def test_real_sized_commit_and_run_lists_are_read(tmp_path: Path):
+    # Real commits are ~6.5 KB and check runs ~3 KB: 30 of each is far past the
+    # 128 KiB limit on one argv string, so jq must read them from stdin.
+    tips = [f"tip-{n}" for n in range(30)]
+    output = {"title": "Canary", "summary": "ok", "text": "x" * 6000}
+    result = run_workflow(
+        tmp_path,
+        commits=tips,
+        commit_message="m" * 6500,
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            **{
+                tip: [
+                    {
+                        **_main_run(f"2026-12-11T12:{n:02d}:00Z", "success", 100 + n),
+                        "output": output,
+                    }
+                ]
+                for n, tip in enumerate(tips)
+            },
+            "head-12": [_pr_failure("2026-12-11T11:00:00Z")],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert result.reruns == ["200"]
+    assert "passed on main at 2026-12-11T12:05:00Z" in result.comments[0]["body"]
 
 
 def test_recovery_bound_starts_after_the_last_main_failure(tmp_path: Path):

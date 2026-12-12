@@ -148,24 +148,27 @@ jobs:
               warn "Could not read the $DEFAULT_BRANCH tip at $CREATED; skipping incident #$INCIDENT"
               continue
             fi
-            SHAS=$(jq -rn --argjson since "$COMMITS" --argjson base "$BASE_COMMITS" \
-              '[($since + $base)[].sha] | unique | .[]')
+            # API responses go to jq on stdin: one argv string is capped at
+            # 128 KiB, which ~20 commits or ~40 check runs already exceed.
+            SHAS=$(printf '%s\n%s\n' "$COMMITS" "$BASE_COMMITS" \
+              | jq -rs '[.[][].sha] | unique | .[]')
             [ -n "$SHAS" ] || SHAS=$DEFAULT_BRANCH
 
-            RUNS='[]'
+            RUN_PAGES=''
             for SHA in $SHAS; do
               if ! SHA_RUNS=$(gh api --method GET \
                 "repos/$REPO/commits/$SHA/check-runs" \
                 -f "check_name=$CHECK" -f "per_page=100"); then
-                RUNS=''
+                RUN_PAGES=''
                 break
               fi
-              RUNS=$(jq -c --argjson acc "$RUNS" '$acc + [.check_runs[]?]' <<<"$SHA_RUNS")
+              RUN_PAGES+="$SHA_RUNS"$'\n'
             done
-            if [ -z "$RUNS" ]; then
+            if [ -z "$RUN_PAGES" ]; then
               warn "Could not read check runs for '$CHECK' on $DEFAULT_BRANCH; skipping incident #$INCIDENT"
               continue
             fi
+            RUNS=$(jq -cs '[.[].check_runs[]?]' <<<"$RUN_PAGES")
 
             # The incident is over only when the newest completed run started
             # after the incident opened concluded success. The outage ended
