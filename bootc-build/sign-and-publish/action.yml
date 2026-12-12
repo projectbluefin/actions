@@ -109,8 +109,8 @@ runs:
         DIGEST: ${{ inputs.digest }}
       with:
         timeout_minutes: 5
-        max_attempts: 3
-        retry_wait_seconds: 30
+        max_attempts: 6
+        retry_wait_seconds: 60
         command: cosign sign -y --new-bundle-format="${NEW_BUNDLE_FORMAT}" --use-signing-config="${NEW_BUNDLE_FORMAT}" "${IMAGE}@${DIGEST}"
 
     - name: Sign container image (key-based)
@@ -123,8 +123,8 @@ runs:
         COSIGN_PRIVATE_KEY: ${{ inputs.signing-key }}
       with:
         timeout_minutes: 5
-        max_attempts: 3
-        retry_wait_seconds: 30
+        max_attempts: 6
+        retry_wait_seconds: 60
         command: cosign sign -y --new-bundle-format="${NEW_BUNDLE_FORMAT}" --use-signing-config="${NEW_BUNDLE_FORMAT}" --key env://COSIGN_PRIVATE_KEY "${IMAGE}@${DIGEST}"
 
     - name: Verify signature
@@ -180,7 +180,38 @@ runs:
     # earlier sudo step) silently cost projectbluefin/utah its provenance for
     # a week, which its post-build gate requires (utah#1117).
     - name: GitHub Build Provenance Attestation
+      id: provenance-1
       if: inputs.push-attestation == 'true'
+      continue-on-error: true
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-name: ${{ inputs.image }}
+        subject-digest: ${{ inputs.digest }}
+        push-to-registry: true
+
+    - name: Wait before retrying provenance
+      if: inputs.push-attestation == 'true' && steps.provenance-1.outcome == 'failure'
+      shell: bash
+      run: sleep 60
+
+    - name: Retry GitHub Build Provenance Attestation
+      id: provenance-2
+      if: inputs.push-attestation == 'true' && steps.provenance-1.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-name: ${{ inputs.image }}
+        subject-digest: ${{ inputs.digest }}
+        push-to-registry: true
+
+    - name: Wait before final provenance retry
+      if: inputs.push-attestation == 'true' && steps.provenance-1.outcome == 'failure' && steps.provenance-2.outcome == 'failure'
+      shell: bash
+      run: sleep 120
+
+    - name: Final GitHub Build Provenance Attestation attempt
+      id: provenance-3
+      if: inputs.push-attestation == 'true' && steps.provenance-1.outcome == 'failure' && steps.provenance-2.outcome == 'failure'
       uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
       with:
         subject-name: ${{ inputs.image }}
@@ -228,7 +259,40 @@ runs:
         fi
 
     - name: GitHub SBOM Attestation
+      id: sbom-attest-1
       if: inputs.generate-sbom == 'true' && inputs.push-attestation == 'true' && steps.gen-sbom.outputs.attestable == 'true'
+      continue-on-error: true
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-name: ${{ inputs.image }}
+        subject-digest: ${{ inputs.digest }}
+        sbom-path: ${{ steps.gen-sbom.outputs.sbom-path }}
+        push-to-registry: true
+
+    - name: Wait before retrying SBOM attestation
+      if: inputs.generate-sbom == 'true' && inputs.push-attestation == 'true' && steps.gen-sbom.outputs.attestable == 'true' && steps.sbom-attest-1.outcome == 'failure'
+      shell: bash
+      run: sleep 60
+
+    - name: Retry GitHub SBOM Attestation
+      id: sbom-attest-2
+      if: inputs.generate-sbom == 'true' && inputs.push-attestation == 'true' && steps.gen-sbom.outputs.attestable == 'true' && steps.sbom-attest-1.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-name: ${{ inputs.image }}
+        subject-digest: ${{ inputs.digest }}
+        sbom-path: ${{ steps.gen-sbom.outputs.sbom-path }}
+        push-to-registry: true
+
+    - name: Wait before final SBOM attestation retry
+      if: inputs.generate-sbom == 'true' && inputs.push-attestation == 'true' && steps.gen-sbom.outputs.attestable == 'true' && steps.sbom-attest-1.outcome == 'failure' && steps.sbom-attest-2.outcome == 'failure'
+      shell: bash
+      run: sleep 120
+
+    - name: Final GitHub SBOM Attestation attempt
+      id: sbom-attest-3
+      if: inputs.generate-sbom == 'true' && inputs.push-attestation == 'true' && steps.gen-sbom.outputs.attestable == 'true' && steps.sbom-attest-1.outcome == 'failure' && steps.sbom-attest-2.outcome == 'failure'
       uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
       with:
         subject-name: ${{ inputs.image }}
@@ -284,8 +348,8 @@ runs:
         SBOM_DIGEST: ${{ steps.upload-sbom.outputs.sbom-digest }}
       with:
         timeout_minutes: 5
-        max_attempts: 3
-        retry_wait_seconds: 30
+        max_attempts: 6
+        retry_wait_seconds: 60
         command: cosign sign -y --new-bundle-format="${NEW_BUNDLE_FORMAT}" --use-signing-config="${NEW_BUNDLE_FORMAT}" "${IMAGE}@${SBOM_DIGEST}"
 
     - name: Sign SBOM artifact (key-based)
@@ -298,6 +362,6 @@ runs:
         COSIGN_PRIVATE_KEY: ${{ inputs.signing-key }}
       with:
         timeout_minutes: 5
-        max_attempts: 3
-        retry_wait_seconds: 30
+        max_attempts: 6
+        retry_wait_seconds: 60
         command: cosign sign -y --new-bundle-format="${NEW_BUNDLE_FORMAT}" --use-signing-config="${NEW_BUNDLE_FORMAT}" --key env://COSIGN_PRIVATE_KEY "${IMAGE}@${SBOM_DIGEST}"
