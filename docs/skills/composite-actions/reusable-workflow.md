@@ -130,10 +130,17 @@ How it decides:
   trailing note (`red on main, ...`) dropped. Older incidents without that bullet fall back to
   the first bullet of their `## Affected checks` section.
 - An incident is over only when the newest completed run of that check on the default branch
-  started after the issue opened and concluded `success`.
+  started after the issue opened and concluded `success`. Runs are read from every
+  default-branch commit since the issue opened (up to the newest 100) and from the commit that
+  was the tip when it opened (where a re-run of the red job recovers), not just the current
+  tip, and the outage is taken to have ended at the first success of the trailing run of
+  successes; later passes on the default branch do not move that point.
 - A PR qualifies only when the newest check run on its head SHA concluded `failure` and its
-  `completed_at` is later than the incident's `created_at`. A failure from before the incident
-  belongs to an older one; a pass needs nothing.
+  `completed_at` is later than the incident's `created_at` and its `started_at` is earlier than
+  the `started_at` of that first recovering default-branch success. A failure from
+  before the incident belongs to an older one; a failure that started after the outage ended is
+  an ordinary failure and is left alone, even while the incident issue stays open; a pass needs
+  nothing.
 - The run to re-run comes from the check run's `details_url`. A check name that does not map to
   a single Actions run there is skipped with a warning, never guessed at.
 
