@@ -131,9 +131,10 @@ How it decides:
   the first bullet of their `## Affected checks` section.
 - An incident is over only when the newest completed run of that check on the default branch
   started after the issue opened and concluded `success`. Runs are read from every
-  default-branch commit since the issue opened (up to 100), not just the tip, and the outage is
-  taken to have ended at the first success of the trailing run of successes; later passes on
-  the default branch do not move that point.
+  default-branch commit since the issue opened (up to the newest 100) and from the commit that
+  was the tip when it opened (where a re-run of the red job recovers), not just the current
+  tip, and the outage is taken to have ended at the first success of the trailing run of
+  successes; later passes on the default branch do not move that point.
 - A PR qualifies only when the newest check run on its head SHA concluded `failure` and its
   `completed_at` is later than the incident's `created_at` and its `started_at` is earlier than
   the `started_at` of that first recovering default-branch success. A failure from

@@ -135,14 +135,21 @@ jobs:
             echo "Incident #$INCIDENT: check '$CHECK' (opened $CREATED)"
 
             # Runs of the check on every default-branch commit since the
-            # incident opened, so a later push does not hide the run that first
-            # proved recovery. With no newer commit, the tip carries them.
+            # incident opened, plus the commit that was the tip when it opened
+            # (where a plain re-run recovers), so a later push does not hide the
+            # run that first proved recovery. With no commits, the tip carries them.
             if ! COMMITS=$(gh api --method GET "repos/$REPO/commits" \
               -f "sha=$DEFAULT_BRANCH" -f "since=$CREATED" -f "per_page=100"); then
               warn "Could not list $DEFAULT_BRANCH commits since $CREATED; skipping incident #$INCIDENT"
               continue
             fi
-            SHAS=$(jq -r '.[].sha' <<<"$COMMITS")
+            if ! BASE_COMMITS=$(gh api --method GET "repos/$REPO/commits" \
+              -f "sha=$DEFAULT_BRANCH" -f "until=$CREATED" -f "per_page=1"); then
+              warn "Could not read the $DEFAULT_BRANCH tip at $CREATED; skipping incident #$INCIDENT"
+              continue
+            fi
+            SHAS=$(jq -rn --argjson since "$COMMITS" --argjson base "$BASE_COMMITS" \
+              '[($since + $base)[].sha] | unique | .[]')
             [ -n "$SHAS" ] || SHAS=$DEFAULT_BRANCH
 
             RUNS='[]'

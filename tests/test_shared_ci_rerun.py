@@ -75,6 +75,8 @@ if args[0] == "api":
         ref = url.split("/commits/", 1)[1].rsplit("/check-runs", 1)[0]
         emit({"check_runs": fixtures["check_runs"].get(ref, [])})
     if url.endswith("/commits"):
+        if any(arg.startswith("until=") for arg in args):
+            emit(fixtures.get("base_commit", []))
         emit(fixtures.get("commits") or [{"sha": fixtures["default_branch"]}])
     if "/issues/" in url and "/comments" in url:
         number = url.split("/issues/", 1)[1].split("?", 1)[0].split("/", 1)[0]
@@ -204,6 +206,7 @@ def run_workflow(
     refuse_rerun_ids: list[str] | None = None,
     default_branch: str = "main",
     commits: list[str] | None = None,
+    base_commit: str | None = None,
 ) -> Run:
     fake = tmp_path / "fake"
     fake.mkdir()
@@ -217,6 +220,7 @@ def run_workflow(
                 "comments": comments or {},
                 "refuse_rerun_ids": refuse_rerun_ids or [],
                 "commits": [{"sha": sha} for sha in commits or []],
+                "base_commit": [{"sha": base_commit}] if base_commit else [],
             }
         ),
         encoding="utf-8",
@@ -466,6 +470,27 @@ def test_recovery_bound_survives_a_new_default_branch_tip(tmp_path: Path):
         check_runs={
             "tip-2": [_main_run("2026-12-11T13:00:00Z", "success", 101)],
             "tip-1": [_main_run("2026-12-11T12:00:00Z", "success", 100)],
+            "head-12": [_pr_failure("2026-12-11T12:30:00Z")],
+        },
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert result.reruns == []
+
+
+def test_recovery_on_the_tip_from_before_the_incident_bounds_it(tmp_path: Path):
+    # The red tip was re-run green at 12:00; a newer commit then passed at 13:00.
+    result = run_workflow(
+        tmp_path,
+        commits=["tip-2"],
+        base_commit="tip-0",
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            "tip-2": [_main_run("2026-12-11T13:00:00Z", "success", 101)],
+            "tip-0": [
+                _main_run("2026-12-11T09:00:00Z", "failure", 99),
+                _main_run("2026-12-11T12:00:00Z", "success", 100),
+            ],
             "head-12": [_pr_failure("2026-12-11T12:30:00Z")],
         },
     )
