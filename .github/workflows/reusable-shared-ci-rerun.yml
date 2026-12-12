@@ -136,7 +136,8 @@ jobs:
 
             # The incident is over only when the newest completed run of the
             # check on the default branch started after the incident opened and
-            # concluded success. completed_at of that run is the proof timestamp.
+            # concluded success. completed_at of that run is the proof timestamp;
+            # its started_at bounds which PR failures the incident can explain.
             RUNS=$(gh api --method GET \
               "repos/$REPO/commits/$DEFAULT_BRANCH/check-runs" \
               -f "check_name=$CHECK" -f "per_page=100") || {
@@ -150,10 +151,12 @@ jobs:
               | sort_by(.started_at // "")
               | last
               | select(.conclusion == "success")
-              | (.completed_at // .started_at // "")
+              | [(.completed_at // .started_at // ""), (.started_at // "")]
+              | @tsv
             ' <<<"$RUNS")
+            IFS=$'\t' read -r PROVEN PROVEN_STARTED <<<"$PROVEN"
 
-            if [ -z "$PROVEN" ]; then
+            if [ -z "$PROVEN" ] || [ -z "$PROVEN_STARTED" ]; then
               echo "Incident #$INCIDENT is not over; skipping."
               continue
             fi
@@ -181,14 +184,18 @@ jobs:
                 continue
               fi
 
-              # Only a failure completed after the incident opened is ours: a
-              # failure from before it belongs to that older incident, and a
+              # Only a failure completed after the incident opened and started
+              # before the default-branch success that proved it over is ours: a
+              # failure from before the incident belongs to an older one, a
+              # failure that started after the outage ended is ordinary, and a
               # pass or a pending run needs nothing.
-              RUN=$(jq -c --arg since "$CREATED" '
+              RUN=$(jq -c --arg since "$CREATED" --arg before "$PROVEN_STARTED" '
                 ([ .check_runs[]? ] | sort_by(.started_at // "") | last) as $run
                 | if $run != null
                      and $run.conclusion == "failure"
                      and (($run.completed_at // "") > $since)
+                     and (($run.started_at // "") != "")
+                     and ($run.started_at < $before)
                   then $run
                   else null
                   end

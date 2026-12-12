@@ -373,8 +373,16 @@ def test_pr_with_the_marker_is_skipped(tmp_path: Path):
             conclusion="success",
             run_id=200,
         ),
+        # Started after main went green again: an ordinary failure, even though
+        # the incident issue is still open.
+        check_run(
+            started="2026-12-11T12:30:00Z",
+            completed="2026-12-11T12:40:00Z",
+            conclusion="failure",
+            run_id=200,
+        ),
     ],
-    ids=["failed-before-incident", "passed-after-incident"],
+    ids=["failed-before-incident", "passed-after-incident", "failed-after-incident-ended"],
 )
 def test_pr_checks_that_do_not_need_a_rerun_are_skipped(tmp_path: Path, pr_run: dict):
     result = run_workflow(

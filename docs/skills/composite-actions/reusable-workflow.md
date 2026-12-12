@@ -132,8 +132,11 @@ How it decides:
 - An incident is over only when the newest completed run of that check on the default branch
   started after the issue opened and concluded `success`.
 - A PR qualifies only when the newest check run on its head SHA concluded `failure` and its
-  `completed_at` is later than the incident's `created_at`. A failure from before the incident
-  belongs to an older one; a pass needs nothing.
+  `completed_at` is later than the incident's `created_at` and its `started_at` is earlier than
+  the `started_at` of the default-branch success that proved the incident over. A failure from
+  before the incident belongs to an older one; a failure that started after the outage ended is
+  an ordinary failure and is left alone, even while the incident issue stays open; a pass needs
+  nothing.
 - The run to re-run comes from the check run's `details_url`. A check name that does not map to
   a single Actions run there is skipped with a warning, never guessed at.
 
