@@ -804,6 +804,9 @@ def test_failed_pr_read_skips_that_pr_and_continues(
 
     assert result.proc.returncode == 0, result.output
     assert warning in result.output
+    # The read failure must stop at its own guard, not fall through to a
+    # later one that happens to skip the PR too.
+    assert "has no single Actions run" not in result.output
     assert result.reruns == ["201"]
     assert [comment["pr"] for comment in result.comments] == ["13"]
 
