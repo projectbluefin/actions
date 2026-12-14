@@ -19,7 +19,12 @@ Covered contract:
   streak, across tip changes, so later passes do not widen it,
 * real-sized commit and check-run lists (past the 128 KiB argv limit) are read,
 * a ``[shared-ci]`` issue by another author is ignored,
-* a refused rerun warns and the next PR is still processed.
+* a refused rerun warns and the next PR is still processed,
+* an unresolvable default branch fails the job, and a failed read of the
+  default branch's commits or check runs skips the incident instead of
+  proving it over from partial data,
+* a failed read of a PR's comments or check runs, or a check run with no
+  Actions run in ``details_url``, skips that PR without a rerun or marker.
 
 The extraction helper pins the job and step the tests depend on, so a rename
 fails loudly here instead of silently dropping coverage.
@@ -72,6 +77,15 @@ def api_url():
 
 if args[0] == "api":
     url = api_url()
+    path = url.split("?", 1)[0]
+    # Each fail_api entry is a path suffix, optionally followed by argument
+    # prefixes that must also be present ("repos/x/commits since=").
+    for entry in fixtures.get("fail_api", []):
+        suffix, *needed = entry.split()
+        if path.endswith(suffix) and all(
+            any(arg.startswith(prefix) for arg in args) for prefix in needed
+        ):
+            fail(f"HTTP 502: fake outage for {url}")
     if "/commits/" in url and url.endswith("/check-runs"):
         ref = url.split("/commits/", 1)[1].rsplit("/check-runs", 1)[0]
         emit({"check_runs": fixtures["check_runs"].get(ref, [])})
@@ -209,6 +223,7 @@ def run_workflow(
     commits: list[str] | None = None,
     base_commit: str | None = None,
     commit_message: str = "",
+    fail_api: list[str] | None = None,
 ) -> Run:
     fake = tmp_path / "fake"
     fake.mkdir()
@@ -226,6 +241,7 @@ def run_workflow(
                     for sha in commits or []
                 ],
                 "base_commit": [{"sha": base_commit}] if base_commit else [],
+                "fail_api": fail_api or [],
             }
         ),
         encoding="utf-8",
@@ -676,3 +692,136 @@ def test_refused_rerun_warns_and_continues_with_the_next_pr(tmp_path: Path):
     assert "refused to re-run run 200" in result.output
     assert result.reruns == ["201"]
     assert [comment["pr"] for comment in result.comments] == ["13"]
+
+
+def _ended_incident_runs(*prs: int) -> dict[str, list[dict]]:
+    runs = {
+        "main": [
+            check_run(
+                started="2026-12-11T12:00:00Z",
+                completed="2026-12-11T12:10:00Z",
+                conclusion="success",
+                run_id=100,
+            )
+        ]
+    }
+    for offset, pr in enumerate(prs):
+        runs[f"head-{pr}"] = [
+            check_run(
+                started=f"2026-12-11T10:0{5 + offset}:00Z",
+                completed=f"2026-12-11T10:1{5 + offset}:00Z",
+                conclusion="failure",
+                run_id=200 + offset,
+            )
+        ]
+    return runs
+
+
+def test_unresolved_default_branch_fails_the_job(tmp_path: Path):
+    result = run_workflow(
+        tmp_path,
+        default_branch="",
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs=_ended_incident_runs(12),
+    )
+
+    assert result.proc.returncode == 1, result.output
+    assert "Could not resolve the default branch" in result.output
+    assert result.reruns == []
+    assert result.comments == []
+
+
+def test_failed_default_branch_commit_list_skips_the_incident(tmp_path: Path):
+    # Without the skip, the job would fall back to the tip alone and treat its
+    # pass as proof the outage is over.
+    result = run_workflow(
+        tmp_path,
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs=_ended_incident_runs(12),
+        # Only the "since" listing fails; the tip lookup still answers.
+        fail_api=[f"repos/{REPO}/commits since="],
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert "Could not list main commits" in result.output
+    assert f"skipping incident #{INCIDENT_NUMBER}" in result.output
+    assert result.reruns == []
+    assert result.comments == []
+
+
+def test_failed_default_branch_check_run_read_skips_the_incident(tmp_path: Path):
+    # One commit's runs cannot be read. Its run may be the failure that keeps
+    # the incident open, so the pass on the other commit must not prove it over.
+    result = run_workflow(
+        tmp_path,
+        commits=["c-newer", "c-older"],
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs={
+            **_ended_incident_runs(12),
+            "c-older": [
+                check_run(
+                    started="2026-12-11T12:00:00Z",
+                    completed="2026-12-11T12:10:00Z",
+                    conclusion="success",
+                    run_id=100,
+                )
+            ],
+        },
+        fail_api=["/commits/c-newer/check-runs"],
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert f"Could not read check runs for '{CHECK}' on main" in result.output
+    assert result.reruns == []
+    assert result.comments == []
+
+
+@pytest.mark.parametrize(
+    ("failing", "warning"),
+    [
+        ("/issues/12/comments", "Could not read comments for PR #12"),
+        (
+            "/commits/head-12/check-runs",
+            f"Could not read '{CHECK}' check runs for PR #12",
+        ),
+    ],
+    ids=["comments", "check-runs"],
+)
+def test_failed_pr_read_skips_that_pr_and_continues(
+    tmp_path: Path, failing: str, warning: str
+):
+    # An unreadable comment list could hide the marker, so re-running anyway
+    # would repeat the rerun and the comment every hour.
+    result = run_workflow(
+        tmp_path,
+        pulls=[
+            {"number": 12, "headRefOid": "head-12"},
+            {"number": 13, "headRefOid": "head-13"},
+        ],
+        check_runs=_ended_incident_runs(12, 13),
+        fail_api=[failing],
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert warning in result.output
+    # The read failure must stop at its own guard, not fall through to a
+    # later one that happens to skip the PR too.
+    assert "has no single Actions run" not in result.output
+    assert result.reruns == ["201"]
+    assert [comment["pr"] for comment in result.comments] == ["13"]
+
+
+def test_check_run_without_an_actions_run_is_skipped(tmp_path: Path):
+    runs = _ended_incident_runs(12)
+    runs["head-12"][0]["details_url"] = "https://ci.example.com/build/42"
+
+    result = run_workflow(
+        tmp_path,
+        pulls=[{"number": 12, "headRefOid": "head-12"}],
+        check_runs=runs,
+    )
+
+    assert result.proc.returncode == 0, result.output
+    assert "has no single Actions run in details_url" in result.output
+    assert result.reruns == []
+    assert result.comments == []
