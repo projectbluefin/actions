@@ -808,3 +808,25 @@ def test_released_v1_commit_uses_remote_tag_first(monkeypatch):
     resolver = namespace["released_v1_commit"]
     monkeypatch.setitem(resolver.__globals__, "subprocess", FakeSubprocess)
     assert resolver() == "e" * 40
+
+
+def test_released_v1_commit_falls_back_to_local_tag(monkeypatch):
+    namespace = runpy.run_path(str(SCRIPT))
+
+    class Result:
+        def __init__(self, returncode, stdout=""):
+            self.returncode = returncode
+            self.stdout = stdout
+
+    def fake_run(command, **kwargs):
+        if "ls-remote" in command:
+            return Result(128, "fatal: unable to access\n")
+        return Result(0, "f" * 40 + "\n")
+
+    class FakeSubprocess:
+        run = staticmethod(fake_run)
+        TimeoutExpired = subprocess.TimeoutExpired
+
+    resolver = namespace["released_v1_commit"]
+    monkeypatch.setitem(resolver.__globals__, "subprocess", FakeSubprocess)
+    assert resolver() == "f" * 40
