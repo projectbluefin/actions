@@ -790,15 +790,15 @@ def test_released_v1_commit_prefers_peeled_ls_remote(monkeypatch):
     assert resolver() == "d" * 40
 
 
-def test_released_v1_commit_uses_local_tag_first(monkeypatch):
+def test_released_v1_commit_uses_remote_tag_first(monkeypatch):
     namespace = runpy.run_path(str(SCRIPT))
 
     class Result:
         returncode = 0
-        stdout = "e" * 40 + "\n"
+        stdout = "e" * 40 + "\trefs/tags/v1\n"
 
     def fake_run(command, **kwargs):
-        assert "rev-parse" in command
+        assert "ls-remote" in command
         return Result()
 
     class FakeSubprocess:

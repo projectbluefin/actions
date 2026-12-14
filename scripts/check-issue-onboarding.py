@@ -46,18 +46,21 @@ RESOLVE_RELEASED_V1 = object()
 def released_v1_commit():
     """Resolve the managed v1 tag to its commit from trusted Actions source.
 
-    Prefers the local tag in this checkout; falls back to a read-only
-    ls-remote of the public Actions repository (the shallow candidate
-    checkouts used by the preview workflow carry no tags). Returns None when
-    neither works, so a SHA-pinned caller fails closed here; the lifecycle
+    Prefers a read-only ls-remote of the public Actions repository: a plain
+    fetch does not move an existing local tag, so a stale local v1 could
+    accept an old release SHA or refuse the current one. Falls back to the
+    local tag in this checkout (the shallow candidate checkouts used by the
+    preview workflow carry no tags, so ls-remote is their only route).
+    Returns None when neither works, so a SHA-pinned caller fails closed
+    here; the lifecycle
     engine re-verifies the running commit against the released v1 tag via
     the API before any write.
     """
     trusted_root = Path(__file__).resolve().parents[1]
     commands = [
-        ["git", "-C", str(trusted_root), "rev-parse", "--verify", "refs/tags/v1^{commit}"],
         ["git", "-C", str(trusted_root), "ls-remote",
          "https://github.com/projectbluefin/actions", "refs/tags/v1", "refs/tags/v1^{}"],
+        ["git", "-C", str(trusted_root), "rev-parse", "--verify", "refs/tags/v1^{commit}"],
     ]
     for command in commands:
         try:

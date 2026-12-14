@@ -236,8 +236,10 @@ For either reusable ref, the preflight accepts the managed `@v1` tag or an
 immutable pin to the exact commit the `v1` tag points to (resolved from the
 trusted Actions source at preflight time; a SHA that does not resolve to the
 released v1 tag, or cannot be resolved, is refused). Prefer the SHA pin for
-write-holding callers whose scanners require immutable refs; `@v1` remains
-accepted for callers already using it with an explicit scanner exception.
+write-holding callers whose scanners require immutable refs, **and re-pin it
+on every `v1` release: until then the preflight refuses the caller and apply
+runs fail closed.** `@v1` remains accepted for callers already using it with
+an explicit scanner exception.
 The lifecycle engine independently re-verifies the running commit against
 the released `v1` tag before any write, so a stale pin fails closed at apply
 time rather than writing from unreleased code.
