@@ -235,8 +235,8 @@ preview workflow when next touching them.
 The managed `@v1` tag is the only accepted ref for both reusable workflows:
 `v1` is force-pushed to the current release on every green push, and the
 lifecycle engine re-verifies the running commit against the released `v1`
-tag before any write. A caller that needs an immutable ref pins it when it
-first turns on writes, as a reviewed release rather than "must equal `v1`".
+tag before any write. The preflight refuses SHA pins and branch refs; a
+scanner that requires immutable refs needs an explicit `@v1` exception.
 
 The structural preflight rejects broad `cncf/prow-github-actions` reusable jobs
 and direct steps alongside a full-mode lifecycle caller. For full-mode callers,
