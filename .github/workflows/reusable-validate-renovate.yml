@@ -23,6 +23,6 @@ jobs:
       # the validator and its whole dependency tree. An `npm install -g` here
       # would resolve hundreds of transitive packages unverified on every run.
       - name: Validate Renovate config
-        uses: docker://ghcr.io/renovatebot/renovate:44.14.12@sha256:160125831b82ae05c734870b9f65094e0f8699a0e44f3274bacc7b36a9041047
+        uses: docker://ghcr.io/renovatebot/renovate:45.32.5@sha256:96a5f517a981449ae2096c5c773056b333909859c26de77a5231af22511254ec
         with:
           args: renovate-config-validator --strict
