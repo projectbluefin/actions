@@ -665,9 +665,6 @@ def test_verify_after_ship_still_requires_automation_preference_dropdown(verify_
 
 
 READ_ONLY_PERMISSIONS = {"contents": "read", "actions": "read", "issues": "read", "pull-requests": "read"}
-V1_COMMIT = "a" * 40
-
-
 PREVIEW_REF = "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle-preview.yml@v1"
 
 
@@ -729,104 +726,18 @@ def test_legacy_write_preview_caller_remains_accepted(verify_consumer):
     assert failures(verify_consumer) == ""
 
 
-def test_sha_pin_resolving_to_released_v1_is_accepted(consumer):
+def test_v1_commit_sha_pin_is_refused(consumer):
+    # @v1 is the only accepted ref: a pin that must equal the current release
+    # goes stale on every merge here and locks a caller out until re-pinned.
     workspace, _, _, caller = consumer
     caller["jobs"]["reconcile"]["uses"] = (
-        "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml@" + V1_COMMIT)
+        "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml@" + "a" * 40)
     save(workspace, ".github/workflows/issues.yml", caller)
-    errors = check_workspace(workspace, "projectbluefin/example", released_v1=V1_COMMIT)
-    assert errors == [], errors
+    assert "use exactly one released" in failures(consumer)
 
-
-def test_sha_pinned_read_only_preview_caller_is_accepted(verify_consumer):
+def test_preview_workflow_rejects_sha_pin(verify_consumer):
     workspace, _, _, caller = verify_consumer
-    job = caller["jobs"]["reconcile"]
-    job["permissions"] = dict(READ_ONLY_PERMISSIONS)
-    job["uses"] = (
-        "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle-preview.yml@" + V1_COMMIT)
-    job["with"] = {}
+    caller["jobs"]["reconcile"]["uses"] = (
+        "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle-preview.yml@" + "a" * 40)
     save(workspace, ".github/workflows/issue-lifecycle.yml", caller)
-    errors = check_workspace(workspace, "projectbluefin/example", released_v1=V1_COMMIT)
-    assert errors == [], errors
-
-
-def test_sha_pin_not_resolving_to_released_v1_is_refused(consumer):
-    workspace, _, _, caller = consumer
-    caller["jobs"]["reconcile"]["uses"] = (
-        "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml@" + V1_COMMIT)
-    save(workspace, ".github/workflows/issues.yml", caller)
-    errors = check_workspace(workspace, "projectbluefin/example", released_v1="b" * 40)
-    assert "does not resolve to the released v1 tag commit" in "\n".join(errors)
-
-
-def test_sha_pin_refused_when_v1_cannot_be_resolved(consumer):
-    workspace, _, _, caller = consumer
-    caller["jobs"]["reconcile"]["uses"] = (
-        "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml@" + V1_COMMIT)
-    save(workspace, ".github/workflows/issues.yml", caller)
-    errors = check_workspace(workspace, "projectbluefin/example", released_v1=None)
-    assert "could not be resolved" in "\n".join(errors)
-
-
-def test_released_v1_commit_prefers_peeled_ls_remote(monkeypatch):
-    namespace = runpy.run_path(str(SCRIPT))
-
-    class Result:
-        def __init__(self, returncode, stdout=""):
-            self.returncode = returncode
-            self.stdout = stdout
-
-    def fake_run(command, **kwargs):
-        if "rev-parse" in command:
-            return Result(128, "fatal: ambiguous argument 'refs/tags/v1^{commit}'\n")
-        return Result(0, f"{'c' * 40}\trefs/tags/v1\n{'d' * 40}\trefs/tags/v1^{{}}\n")
-
-    class FakeSubprocess:
-        run = staticmethod(fake_run)
-        TimeoutExpired = subprocess.TimeoutExpired
-
-    resolver = namespace["released_v1_commit"]
-    monkeypatch.setitem(resolver.__globals__, "subprocess", FakeSubprocess)
-    assert resolver() == "d" * 40
-
-
-def test_released_v1_commit_uses_remote_tag_first(monkeypatch):
-    namespace = runpy.run_path(str(SCRIPT))
-
-    class Result:
-        returncode = 0
-        stdout = "e" * 40 + "\trefs/tags/v1\n"
-
-    def fake_run(command, **kwargs):
-        assert "ls-remote" in command
-        return Result()
-
-    class FakeSubprocess:
-        run = staticmethod(fake_run)
-        TimeoutExpired = subprocess.TimeoutExpired
-
-    resolver = namespace["released_v1_commit"]
-    monkeypatch.setitem(resolver.__globals__, "subprocess", FakeSubprocess)
-    assert resolver() == "e" * 40
-
-
-def test_released_v1_commit_falls_back_to_local_tag(monkeypatch):
-    namespace = runpy.run_path(str(SCRIPT))
-
-    class Result:
-        def __init__(self, returncode, stdout=""):
-            self.returncode = returncode
-            self.stdout = stdout
-
-    def fake_run(command, **kwargs):
-        if "ls-remote" in command:
-            return Result(128, "fatal: unable to access\n")
-        return Result(0, "f" * 40 + "\n")
-
-    class FakeSubprocess:
-        run = staticmethod(fake_run)
-        TimeoutExpired = subprocess.TimeoutExpired
-
-    resolver = namespace["released_v1_commit"]
-    monkeypatch.setitem(resolver.__globals__, "subprocess", FakeSubprocess)
-    assert resolver() == "f" * 40
+    assert "use exactly one released" in failures(verify_consumer)

@@ -11,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 
@@ -37,58 +36,6 @@ PREVIEW_BASE = "projectbluefin/actions/.github/workflows/reusable-issue-lifecycl
 WRITE_PERMISSIONS = {"contents": "read", "actions": "read", "issues": "write", "pull-requests": "write"}
 READ_ONLY_PERMISSIONS = {"contents": "read", "actions": "read", "issues": "read", "pull-requests": "read"}
 APPLY_EXPRESSION = "${{ github.event_name != 'workflow_dispatch' || inputs.apply }}"
-COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
-# Sentinel distinguishing "resolve the released v1 tag" from an explicitly
-# unresolved (None) resolution in tests and offline runs.
-RESOLVE_RELEASED_V1 = object()
-
-
-def released_v1_commit():
-    """Resolve the managed v1 tag to its commit from trusted Actions source.
-
-    Prefers a read-only ls-remote of the public Actions repository: a plain
-    fetch does not move an existing local tag, so a stale local v1 could
-    accept an old release SHA or refuse the current one. Falls back to the
-    local tag in this checkout (the shallow candidate checkouts used by the
-    preview workflow carry no tags, so ls-remote is their only route).
-    Returns None when neither works, so a SHA-pinned caller fails closed
-    here; the lifecycle
-    engine re-verifies the running commit against the released v1 tag via
-    the API before any write.
-    """
-    trusted_root = Path(__file__).resolve().parents[1]
-    commands = [
-        ["git", "-C", str(trusted_root), "ls-remote",
-         "https://github.com/projectbluefin/actions", "refs/tags/v1", "refs/tags/v1^{}"],
-        ["git", "-C", str(trusted_root), "rev-parse", "--verify", "refs/tags/v1^{commit}"],
-    ]
-    for command in commands:
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if result.returncode != 0:
-            continue
-        peeled = None
-        plain = None
-        for line in result.stdout.splitlines():
-            parts = line.split()
-            if not parts or not COMMIT_SHA.fullmatch(parts[0]):
-                continue
-            if len(parts) == 1:
-                # rev-parse prints the resolved commit alone.
-                plain = parts[0]
-            elif parts[1].endswith("^{}"):
-                peeled = parts[0]
-            elif parts[1].endswith("refs/tags/v1"):
-                plain = parts[0]
-            elif plain is None:
-                plain = parts[0]
-        resolved = peeled or plain
-        if resolved:
-            return resolved
-    return None
-
 
 PREFERENCE_OPTIONS = {"Human interaction only", "Machine analysis is welcome", "No preference"}
 EVENTS = {
@@ -250,7 +197,7 @@ def check_delivery_documentation(workspace, chooser, catalog):
     return errors
 
 
-def check_caller(path, workflow, catalog, *, released_v1=RESOLVE_RELEASED_V1):
+def check_caller(path, workflow, catalog):
     errors = []
     events = on_events(workflow)
     if not isinstance(events, dict):
@@ -282,25 +229,17 @@ def check_caller(path, workflow, catalog, *, released_v1=RESOLVE_RELEASED_V1):
     lifecycle_jobs = [(name, job) for name, job in jobs.items()
                       if isinstance(job, dict) and lifecycle_kind(job)] if isinstance(jobs, dict) else []
     if len(lifecycle_jobs) != 1:
-        errors.append(f"{path}: use exactly one released {PRODUCTION} job, its exact v1 commit SHA, or the read-only {PREVIEW_BASE}@v1 job; feature runtime refs are preview-only")
+        errors.append(f"{path}: use exactly one released {PRODUCTION} job, or the read-only {PREVIEW_BASE}@v1 job; feature runtime refs are preview-only")
         return errors
     name, job = lifecycle_jobs[0]
     kind, ref = lifecycle_kind(job)
     prefix = f"{path}: jobs.{name}"
-    # The managed @v1 ref, or an immutable SHA pin of exactly the commit the
-    # v1 tag points to. A SHA that does not resolve to the released v1 tag
-    # (or cannot be resolved at all) fails closed; the engine re-verifies the
-    # running commit against the released tag before any write either way.
-    if ref == "v1":
-        pass
-    elif COMMIT_SHA.fullmatch(ref):
-        resolved_v1 = released_v1_commit() if released_v1 is RESOLVE_RELEASED_V1 else released_v1
-        if resolved_v1 is None:
-            errors.append(f"{prefix}: uses @{ref} pins a commit, but the released v1 tag could not be resolved from trusted Actions source; use @v1 or resolve v1 in the trusted runtime")
-        elif ref != resolved_v1:
-            errors.append(f"{prefix}: uses @{ref} does not resolve to the released v1 tag commit ({resolved_v1}); use @v1 or pin the current v1 commit")
-    else:
-        errors.append(f"{prefix}: use exactly one released {PRODUCTION} job, its exact v1 commit SHA, or the read-only {PREVIEW_BASE}@v1 job; feature runtime refs are preview-only")
+    # The managed @v1 ref is the only accepted ref: v1 is force-pushed to the
+    # current release on every green push, and the lifecycle engine
+    # re-verifies the running commit against the released v1 tag via the API
+    # before any write.
+    if ref != "v1":
+        errors.append(f"{prefix}: use exactly one released {PRODUCTION} job, or the read-only {PREVIEW_BASE}@v1 job; feature runtime refs are preview-only")
     permission = job.get("permissions", workflow.get("permissions", {}))
     repository_guard = f"github.repository == '{catalog['repository']}'"
     if str(job.get("if", "")).strip().removeprefix("${{").removesuffix("}}").strip() != repository_guard:
@@ -331,7 +270,7 @@ def check_caller(path, workflow, catalog, *, released_v1=RESOLVE_RELEASED_V1):
         # GitHub refuses to start a run whose nested write job exceeds the
         # caller's grant, even when apply is false, so this shape can never
         # run. Point preview-stage callers at the preview workflow instead.
-        errors.append(f"{prefix}: read-only permissions cannot call {PRODUCTION_BASE}; use {PREVIEW_BASE}@v1 (or its v1 commit SHA) for a read-only preview, or grant the write set")
+        errors.append(f"{prefix}: read-only permissions cannot call {PRODUCTION_BASE}; use {PREVIEW_BASE}@v1 for a read-only preview, or grant the write set")
     elif permission != WRITE_PERMISSIONS:
         # Legacy preview-stage callers merged before the preview workflow
         # existed (chairlift) declare the write set with apply:false and
@@ -381,14 +320,8 @@ def competing_workflow(path, workflow, catalog):
     return errors
 
 
-def check_workspace(workspace, repository=None, *, released_v1=RESOLVE_RELEASED_V1):
-    """Return actionable errors without running caller code.
-
-    GitHub is contacted only to resolve the released v1 tag, and only when a
-    caller SHA-pins the reusable workflow; pass ``released_v1`` to supply (or
-    deliberately withhold, with None) that resolution in tests and offline
-    preflight runs.
-    """
+def check_workspace(workspace, repository=None):
+    """Return actionable errors without running caller code or contacting GitHub."""
     workspace = Path(workspace).resolve()
     errors = []
 
@@ -444,9 +377,9 @@ def check_workspace(workspace, repository=None, *, released_v1=RESOLVE_RELEASED_
     callers = [(path, workflow) for path, workflow in workflows
                if f"{PRODUCTION_BASE}@" in json.dumps(workflow) or f"{PREVIEW_BASE}@" in json.dumps(workflow)]
     if len(callers) != 1:
-        errors.append(".github/workflows: provide exactly one thin reusable-issue-lifecycle production caller (reusable-issue-lifecycle.yml@v1, its v1 commit SHA, or the read-only reusable-issue-lifecycle-preview.yml); preview workflows are not production callers")
+        errors.append(".github/workflows: provide exactly one thin reusable-issue-lifecycle production caller (reusable-issue-lifecycle.yml@v1, or the read-only reusable-issue-lifecycle-preview.yml@v1 for a preview-stage caller); preview workflows are not production callers")
     else:
-        errors.extend(check_caller(*callers[0], catalog, released_v1=released_v1))
+        errors.extend(check_caller(*callers[0], catalog))
     return errors
 
 

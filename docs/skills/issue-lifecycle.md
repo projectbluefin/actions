@@ -232,17 +232,11 @@ write set with `apply: false` on the apply-capable workflow; the preflight
 accepts that legacy shape for compatibility. Migrate such callers to the
 preview workflow when next touching them.
 
-For either reusable ref, the preflight accepts the managed `@v1` tag or an
-immutable pin to the exact commit the `v1` tag points to (resolved from the
-trusted Actions source at preflight time; a SHA that does not resolve to the
-released v1 tag, or cannot be resolved, is refused). Prefer the SHA pin for
-write-holding callers whose scanners require immutable refs, **and re-pin it
-on every `v1` release: until then the preflight refuses the caller and apply
-runs fail closed.** `@v1` remains accepted for callers already using it with
-an explicit scanner exception.
-The lifecycle engine independently re-verifies the running commit against
-the released `v1` tag before any write, so a stale pin fails closed at apply
-time rather than writing from unreleased code.
+The managed `@v1` tag is the only accepted ref for both reusable workflows:
+`v1` is force-pushed to the current release on every green push, and the
+lifecycle engine re-verifies the running commit against the released `v1`
+tag before any write. A caller that needs an immutable ref pins it when it
+first turns on writes, as a reviewed release rather than "must equal `v1`".
 
 The structural preflight rejects broad `cncf/prow-github-actions` reusable jobs
 and direct steps alongside a full-mode lifecycle caller. For full-mode callers,
