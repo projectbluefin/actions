@@ -60,6 +60,25 @@ Applies to any repository in the org, not just `projectbluefin/actions`.
    alert. Every attempt failing still fails the step: an unreadable list is
    never reported as "no issue". Never wrap the lookup in `continue-on-error`
    or read an empty output from a failed step as "no issue exists".
+
+   **Match the exact `gh issue create --title` string using GitHub Actions
+   expressions, never shell variables.** Existing inline `run:` steps often read
+   a job-level `env:` variable such as `"[CI] ${WORKFLOW} failed on main"` or a
+   fixed workflow title, while some callers omit `on main`. `with: title:` does
+   not expand shell variables (`${WORKFLOW}` passes the literal characters
+   `${WORKFLOW}` to the API check), so write
+   `${{ github.event.workflow_run.name }}` (or the caller's exact literal title)
+   and verify it matches `gh issue create --title` byte-for-byte.
+
+   **Keep consumer `zizmor` checks green.** Repositories running `zizmor` at
+   `--min-severity=medium --min-confidence=medium` enforce `hash-pin` by default
+   on `unpinned-uses` for non-`actions/*` references. Where `.github/zizmor.yml`
+   manages pin policy, add
+   `projectbluefin/actions/actions/find-alert-issue: ref-pin` under
+   `rules.unpinned-uses.config.policies`; where the repository forbids
+   file-level baselines or carries no `.github/zizmor.yml`, place
+   `# zizmor: ignore[unpinned-uses]` on the `uses:` line with a reason comment
+   immediately above it.
 3. Use the output exactly as before:
 
    ```yaml
