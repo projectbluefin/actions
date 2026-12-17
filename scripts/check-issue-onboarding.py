@@ -25,7 +25,18 @@ except ImportError:
     print("ERROR: PyYAML is required; install pyyaml in the trusted runtime.", file=sys.stderr)
     raise SystemExit(1)
 
-PRODUCTION = "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml@v1"
+PRODUCTION_BASE = "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml"
+PRODUCTION = f"{PRODUCTION_BASE}@v1"
+PREVIEW_BASE = "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle-preview.yml"
+# GitHub validates nested job permissions against the caller's grant at
+# startup, even for jobs an `if:` would skip. A read-only preview caller
+# therefore cannot call the apply-capable workflow at all: it calls the
+# preview workflow, which contains no write-capable job, with the read-only
+# set. An apply-capable caller calls PRODUCTION with exactly the write set.
+WRITE_PERMISSIONS = {"contents": "read", "actions": "read", "issues": "write", "pull-requests": "write"}
+READ_ONLY_PERMISSIONS = {"contents": "read", "actions": "read", "issues": "read", "pull-requests": "read"}
+APPLY_EXPRESSION = "${{ github.event_name != 'workflow_dispatch' || inputs.apply }}"
+
 PREFERENCE_OPTIONS = {"Human interaction only", "Machine analysis is welcome", "No preference"}
 EVENTS = {
     "issues": {"opened", "reopened", "edited", "labeled", "unlabeled", "assigned", "unassigned", "closed"},
@@ -205,16 +216,31 @@ def check_caller(path, workflow, catalog):
     if not isinstance(apply, dict) or apply.get("type") != "boolean" or apply.get("default") is not False:
         errors.append(f"{path}: workflow_dispatch.inputs.apply must be boolean with default false; manual runs preview first")
     jobs = workflow.get("jobs", {})
-    lifecycle_jobs = [(name, job) for name, job in jobs.items() if isinstance(job, dict) and job.get("uses") == PRODUCTION] if isinstance(jobs, dict) else []
+
+    def lifecycle_kind(job):
+        uses = job.get("uses") if isinstance(job, dict) else None
+        if not isinstance(uses, str):
+            return None
+        for base, kind in ((PREVIEW_BASE, "preview"), (PRODUCTION_BASE, "lifecycle")):
+            if uses.startswith(f"{base}@"):
+                return kind, uses[len(base) + 1:]
+        return None
+
+    lifecycle_jobs = [(name, job) for name, job in jobs.items()
+                      if isinstance(job, dict) and lifecycle_kind(job)] if isinstance(jobs, dict) else []
     if len(lifecycle_jobs) != 1:
-        errors.append(f"{path}: use exactly one released {PRODUCTION} job; feature runtime refs are preview-only")
+        errors.append(f"{path}: use exactly one released {PRODUCTION} job, or the read-only {PREVIEW_BASE}@v1 job; feature runtime refs are preview-only")
         return errors
     name, job = lifecycle_jobs[0]
+    kind, ref = lifecycle_kind(job)
     prefix = f"{path}: jobs.{name}"
+    # The managed @v1 ref is the only accepted ref: v1 is force-pushed to the
+    # current release on every green push, and the lifecycle engine
+    # re-verifies the running commit against the released v1 tag via the API
+    # before any write.
+    if ref != "v1":
+        errors.append(f"{prefix}: use exactly one released {PRODUCTION} job, or the read-only {PREVIEW_BASE}@v1 job; feature runtime refs are preview-only")
     permission = job.get("permissions", workflow.get("permissions", {}))
-    required_permissions = {"contents": "read", "actions": "read", "issues": "write", "pull-requests": "write"}
-    if permission != required_permissions:
-        errors.append(f"{prefix}: grant only contents: read, actions: read, issues: write, pull-requests: write")
     repository_guard = f"github.repository == '{catalog['repository']}'"
     if str(job.get("if", "")).strip().removeprefix("${{").removesuffix("}}").strip() != repository_guard:
         errors.append(f"{prefix}: guard the production job with {repository_guard}")
@@ -222,9 +248,34 @@ def check_caller(path, workflow, catalog):
         errors.append(f"{prefix}: the shared production caller needs no secrets or caller steps")
     options = job.get("with", {})
     production_apply = options.get("apply") if isinstance(options, dict) else None
-    allowed_apply = {"${{ github.event_name != 'workflow_dispatch' || inputs.apply }}", False}
+    if kind == "preview":
+        # The preview workflow has no apply input and no write-capable job:
+        # any apply wiring, or any permission beyond the read-only set, is a
+        # contract error. Enabling writes means switching this job to
+        # PRODUCTION with the write set in the same change.
+        if production_apply not in (None, False):
+            errors.append(f"{prefix}: the read-only preview workflow cannot apply; remove apply, or call {PRODUCTION} with the write set to enable writes")
+        if permission != READ_ONLY_PERMISSIONS:
+            errors.append(f"{prefix}: grant only contents: read, actions: read, issues: read, pull-requests: read")
+        return errors
+    allowed_apply = {APPLY_EXPRESSION, False}
     if not isinstance(production_apply, (str, bool)) or production_apply not in allowed_apply:
         errors.append(f"{prefix}: apply must be false or ${{{{ github.event_name != 'workflow_dispatch' || inputs.apply }}}}; do not make manual previews write by default")
+    elif production_apply == APPLY_EXPRESSION:
+        # An apply-capable caller must hold the write set; read-only
+        # permissions would silently downgrade its writes at runtime.
+        if permission != WRITE_PERMISSIONS:
+            errors.append(f"{prefix}: grant only contents: read, actions: read, issues: write, pull-requests: write")
+    elif permission == READ_ONLY_PERMISSIONS:
+        # GitHub refuses to start a run whose nested write job exceeds the
+        # caller's grant, even when apply is false, so this shape can never
+        # run. Point preview-stage callers at the preview workflow instead.
+        errors.append(f"{prefix}: read-only permissions cannot call {PRODUCTION_BASE}; use {PREVIEW_BASE}@v1 for a read-only preview, or grant the write set")
+    elif permission != WRITE_PERMISSIONS:
+        # Legacy preview-stage callers merged before the preview workflow
+        # existed (chairlift) declare the write set with apply:false and
+        # stay accepted; migrate them to the preview workflow when touched.
+        errors.append(f"{prefix}: grant only contents: read, actions: read, issues: write, pull-requests: write")
     return errors
 
 
@@ -324,9 +375,9 @@ def check_workspace(workspace, repository=None):
             workflows.append((relative, workflow))
             errors.extend(competing_workflow(relative, workflow, catalog))
     callers = [(path, workflow) for path, workflow in workflows
-               if "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml@" in json.dumps(workflow)]
+               if f"{PRODUCTION_BASE}@" in json.dumps(workflow) or f"{PREVIEW_BASE}@" in json.dumps(workflow)]
     if len(callers) != 1:
-        errors.append(".github/workflows: provide exactly one thin reusable-issue-lifecycle.yml@v1 production caller; preview workflows are not production callers")
+        errors.append(".github/workflows: provide exactly one thin reusable-issue-lifecycle production caller (reusable-issue-lifecycle.yml@v1, or the read-only reusable-issue-lifecycle-preview.yml@v1 for a preview-stage caller); preview workflows are not production callers")
     else:
         errors.extend(check_caller(*callers[0], catalog))
     return errors

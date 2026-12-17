@@ -472,7 +472,7 @@ def test_exactly_one_production_caller_is_required(consumer, count):
         (workspace / ".github/workflows/issues.yml").unlink()
     else:
         save(workspace, ".github/workflows/issues-copy.yml", caller)
-    assert "provide exactly one thin reusable-issue-lifecycle.yml@v1 production caller" in failures(consumer)
+    assert "provide exactly one thin reusable-issue-lifecycle production caller" in failures(consumer)
 
 
 def test_workflow_jobs_must_be_a_mapping(consumer):
@@ -662,3 +662,82 @@ def test_verify_after_ship_still_requires_automation_preference_dropdown(verify_
     assert "require one single-choice Automation preference dropdown" in failures(verify_consumer)
     (workspace / ".github/ISSUE_TEMPLATE/bug-report.yml").unlink()
     assert "add native issue forms with a required Automation preference field" in failures(verify_consumer)
+
+
+READ_ONLY_PERMISSIONS = {"contents": "read", "actions": "read", "issues": "read", "pull-requests": "read"}
+PREVIEW_REF = "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle-preview.yml@v1"
+
+
+def test_read_only_preview_caller_is_accepted(verify_consumer):
+    workspace, _, _, caller = verify_consumer
+    job = caller["jobs"]["reconcile"]
+    job["permissions"] = dict(READ_ONLY_PERMISSIONS)
+    job["uses"] = PREVIEW_REF
+    job["with"] = {}
+    save(workspace, ".github/workflows/issue-lifecycle.yml", caller)
+    assert failures(verify_consumer) == ""
+
+
+def test_read_only_permissions_refused_for_apply_capable_caller(consumer):
+    workspace, _, _, caller = consumer
+    caller["jobs"]["reconcile"]["permissions"] = dict(READ_ONLY_PERMISSIONS)
+    save(workspace, ".github/workflows/issues.yml", caller)
+    assert "grant only contents: read, actions: read, issues: write, pull-requests: write" in failures(consumer)
+
+
+def test_preview_caller_with_excess_permissions_is_refused(verify_consumer):
+    workspace, _, _, caller = verify_consumer
+    job = caller["jobs"]["reconcile"]
+    job["permissions"] = {**READ_ONLY_PERMISSIONS, "contents": "write"}
+    job["uses"] = PREVIEW_REF
+    job["with"] = {}
+    save(workspace, ".github/workflows/issue-lifecycle.yml", caller)
+    assert "grant only contents: read, actions: read, issues: read, pull-requests: read" in failures(verify_consumer)
+
+
+def test_preview_caller_cannot_apply(verify_consumer):
+    workspace, _, _, caller = verify_consumer
+    job = caller["jobs"]["reconcile"]
+    job["permissions"] = dict(READ_ONLY_PERMISSIONS)
+    job["uses"] = PREVIEW_REF
+    job["with"] = {"apply": "${{ github.event_name != 'workflow_dispatch' || inputs.apply }}"}
+    save(workspace, ".github/workflows/issue-lifecycle.yml", caller)
+    assert "cannot apply" in failures(verify_consumer)
+
+
+def test_read_only_permissions_cannot_call_apply_workflow(verify_consumer):
+    # GitHub refuses to start a run whose nested write job exceeds the
+    # caller's grant even when apply is false, so read-only permissions are
+    # only valid with the preview workflow.
+    workspace, _, _, caller = verify_consumer
+    caller["jobs"]["reconcile"]["permissions"] = dict(READ_ONLY_PERMISSIONS)
+    save(workspace, ".github/workflows/issue-lifecycle.yml", caller)
+    assert "read-only permissions cannot call" in failures(verify_consumer)
+
+
+def test_write_apply_capable_caller_remains_accepted(consumer):
+    # consumer fixture: write permissions + apply expression (production).
+    assert failures(consumer) == ""
+
+
+def test_legacy_write_preview_caller_remains_accepted(verify_consumer):
+    # verify_consumer fixture: write permissions + apply:false — the legacy
+    # preview shape merged in chairlift before the read-only preview job.
+    assert failures(verify_consumer) == ""
+
+
+def test_v1_commit_sha_pin_is_refused(consumer):
+    # @v1 is the only accepted ref: a pin that must equal the current release
+    # goes stale on every merge here and locks a caller out until re-pinned.
+    workspace, _, _, caller = consumer
+    caller["jobs"]["reconcile"]["uses"] = (
+        "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle.yml@" + "a" * 40)
+    save(workspace, ".github/workflows/issues.yml", caller)
+    assert "use exactly one released" in failures(consumer)
+
+def test_preview_workflow_rejects_sha_pin(verify_consumer):
+    workspace, _, _, caller = verify_consumer
+    caller["jobs"]["reconcile"]["uses"] = (
+        "projectbluefin/actions/.github/workflows/reusable-issue-lifecycle-preview.yml@" + "a" * 40)
+    save(workspace, ".github/workflows/issue-lifecycle.yml", caller)
+    assert "use exactly one released" in failures(verify_consumer)
