@@ -177,8 +177,13 @@ if [[ "${CARD_RENDERED}" == "true" ]]; then
   CARD_ASSETS+=("release-card-dark.png")
 fi
 
+TARGET_ARGS=()
+if [[ -n "${TARGET_SHA}" ]]; then
+  TARGET_ARGS=(--target "${TARGET_SHA}")
+fi
 URL=$(gh release create "${TAG}" \
   --repo           "${REPO}" \
+  "${TARGET_ARGS[@]}" \
   --title          "${TITLE}" \
   --notes-file     release-notes.md \
   ${DRAFT_FLAG} \
@@ -212,6 +217,7 @@ setup() {
   export REPO="projectbluefin/actions"
   export TAG="2026-01-02-abcdef1"
   export TITLE="Test release"
+  export TARGET_SHA=""
   export DRAFT="false"
   export PRERELEASE="false"
   export OVERFLOW_FOUND="false"
@@ -507,6 +513,14 @@ setup_card_env() {
   [[ "$output" == *"release-card.png release-card-dark.png bluefin.spdx.json"* ]]
 }
 
+@test "create release: target SHA selects the promoted commit" {
+  stub_gh
+  export TARGET_SHA=0123456789abcdef0123456789abcdef01234567
+  run bash -c "$CREATE_RELEASE_LOGIC"
+  [ "$status" -eq 0 ]
+  grep -F -- "--target ${TARGET_SHA} " "$GH_CALL_LOG"
+}
+
 @test "create release: draft and prerelease inputs add their flags" {
   stub_gh
   export DRAFT="true"
@@ -525,6 +539,7 @@ setup_card_env() {
   run bash -c "$CREATE_RELEASE_LOGIC"
   [ "$status" -eq 0 ]
   run cat "$GH_CALL_LOG"
+  [[ "$output" != *"--target"* ]]
   [[ "$output" != *"--draft"* ]]
   [[ "$output" != *"--prerelease"* ]]
 }
