@@ -321,6 +321,16 @@ jobs:
 
 This mode finds the latest successful build run for the requested stream, downloads the uploaded SBOM artifact, resolves the current image digest, and calls `bootc-build/create-release` to publish the GitHub Release. The reusable workflow owns the `production` environment gate and grants only `contents: write` plus `actions: read` to the image release job. Both image modes canonicalize the `image` input (strip a `docker://` prefix, lowercase) before any `skopeo` or Syft call, because OCI repository names must be lowercase and `github.repository_owner` preserves an owner's display case.
 
+**Bind the Git tag and notes to the promoted commit.** For either image mode,
+pass `target_sha` from the promotion's locked source SHA, not the caller's
+`github.sha` or the latest build run. `checkout_ref` controls only the local
+checkout. [Generated notes](https://docs.github.com/en/rest/releases/releases#generate-release-notes-content-for-a-release)
+and [`gh release create`](https://cli.github.com/manual/gh_release_create) need
+separate targets. Both ignore the target for an existing tag, so a conflicting
+same-day tag fails rather than moving it. Use the workflow's `release_tag`
+output for subsequent edits, not the newest release in the repository.
+Omitting `target_sha` preserves the previous behavior. This does not select an SBOM.
+
 **Bind the SBOM to the released image with `sbom_digest_binding`.** By default the newest successful build run and the image digest are resolved independently, so a build that finishes between promotion and release can publish its package inventory on an older image's release, and a failed artifact download becomes an empty SPDX placeholder. Set `sbom_digest_binding: true` to make the selection follow the image:
 
 ```yaml

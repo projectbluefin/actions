@@ -16,6 +16,11 @@ on:
         default: ""
         required: false
         type: string
+      target_sha:
+        description: "Full source commit SHA for the image release tag and generated notes (default: repository default branch)"
+        default: ""
+        required: false
+        type: string
       build_workflow:
         description: "Workflow filename to search for the latest successful build run"
         default: ""
@@ -135,6 +140,10 @@ on:
         required: false
         default: ""
         type: string
+    outputs:
+      release_tag:
+        description: "Tag of the published image release"
+        value: ${{ jobs.image-release.outputs.release_tag }}
 permissions: {}
 
 jobs:
@@ -292,6 +301,8 @@ jobs:
     if: ${{ !cancelled() && needs.validate.result == 'success' && needs.normalize-image.result == 'success' && needs.validate.outputs.mode == 'image' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      release_tag: ${{ steps.meta.outputs.tag }}
     permissions:
       contents: write
       actions: read
@@ -449,6 +460,8 @@ jobs:
       - name: Create minimal SBOM fallback if artifact is missing
         if: inputs.generate_sbom_inline == false && steps.download-sbom-artifact.outcome == 'failure'
         env:
+          SBOM_ARTIFACT: ${{ inputs.sbom_artifact }}
+          RUN_ID: ${{ steps.build_run.outputs.run_id }}
           IMAGE_NAME: ${{ steps.image_name.outputs.image_name }}
           IMAGE: ${{ needs.normalize-image.outputs.image }}
           STREAM_NAME: ${{ inputs.stream_name }}
@@ -458,13 +471,14 @@ jobs:
           cat > "sbom-current/${IMAGE_NAME}.sbom.json" << SPDXEOF
           {"spdxVersion":"SPDX-2.3","dataLicense":"CC0-1.0","SPDXID":"SPDXRef-DOCUMENT","name":"${IMAGE_NAME}","documentNamespace":"https://github.com/projectbluefin/${IMAGE_NAME}/sbom-fallback","packages":[],"relationships":[{"spdxElementId":"SPDXRef-DOCUMENT","relationshipType":"DESCRIBES","relatedSpdxElement":"SPDXRef-DOCUMENT"}],"documentDescribes":["SPDXRef-DOCUMENT"]}
           SPDXEOF
-          echo "WARNING: Using placeholder SBOM — artifact '${{ inputs.sbom_artifact }}' missing from run ${{ steps.build_run.outputs.run_id }}"
+          echo "WARNING: Using placeholder SBOM — artifact '${SBOM_ARTIFACT}' missing from run ${RUN_ID}"
 
       - name: Create release
         uses: $/bootc-build/create-release
         with:
           sbom-path: sbom-current/${{ steps.image_name.outputs.image_name }}.sbom.json
           tag: ${{ steps.meta.outputs.tag }}
+          target-sha: ${{ inputs.target_sha }}
           title: ${{ steps.meta.outputs.title }}
           image: ${{ needs.normalize-image.outputs.image }}
           digest: ${{ steps.digest.outputs.digest }}

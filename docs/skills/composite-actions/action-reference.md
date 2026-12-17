@@ -576,6 +576,7 @@ calling workflow
 |---|---|---|---|
 | `sbom-path` | ✅ | — | Path to current SPDX-JSON SBOM on disk |
 | `tag` | ✅ | — | Release tag to create |
+| `target-sha` | | `""` | Full commit SHA for generated notes and Git tag creation. A conflicting existing tag fails the action. |
 | `title` | ✅ | — | Release title |
 | `image` | ✅ | — | Full image ref (no tag), e.g. `ghcr.io/projectbluefin/bluefin` |
 | `digest` | ✅ | — | Image digest (`sha256:...`) for verification instructions |
