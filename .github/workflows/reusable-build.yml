@@ -46,6 +46,11 @@ on:
         default: "CRITICAL"
         required: false
         type: string
+      scan-ignore-file:
+        description: "Optional path in the caller repo to a reviewed Trivy ignore file passed to scan-image. Empty (default) keeps current behaviour."
+        default: ""
+        required: false
+        type: string
       publish_stream_tag:
         description: "Push the stream tag (:testing/:stable) at build time. Set false to gate :testing behind a post-build e2e step."
         default: "true"
@@ -451,6 +456,7 @@ jobs:
           image: localhost/${{ env.IMAGE_NAME }}:${{ env.DEFAULT_TAG }}
           input: /tmp/scan-image.tar
           severity-threshold: ${{ inputs.scan-severity-threshold }}
+          ignore-file: ${{ inputs.scan-ignore-file }}
           exit-code: '0'  # Non-blocking: CVEs reported via SARIF, never gate builds (Option D)
           create-issue: ${{ github.event_name != 'pull_request' && github.repository_owner == 'projectbluefin' && 'true' || 'false' }}
           github-token: ${{ secrets.GITHUB_TOKEN }}

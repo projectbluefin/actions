@@ -7,6 +7,9 @@ Guards against destructive regressions in GHCR container image pruning:
    older-than must be non-empty, preventing accidental deletion of live images.
 3. Input forwarding: every input declared on the composite action must be
    forwarded to the wrapped cleanup step.
+4. Release-tag retention: the org-wide workflow must preserve the channel,
+   dated release, Fedora-version and full commit-SHA tags a promote or
+   rollback points at, and must preview (dry-run) scheduled deletions.
 """
 
 from __future__ import annotations
@@ -88,6 +91,74 @@ def validate_input_forwarding(inputs: dict[str, Any], step_with: dict[str, Any])
                 f"Declared input '{input_name}' is not forwarded to wrapped step with: block. "
                 f"Expected expression referencing '{expected_ref}'."
             )
+
+
+# Tags a promote or rollback can still point at. The org-wide cleanup must
+# never delete these.
+PROTECTED_TAG_SAMPLES = (
+    "latest",
+    "stable",
+    "stable-daily",
+    "gts",
+    "lts",
+    "testing",
+    "beta",
+    "stable-44.20260810",  # promotion build: <stream>-<fedora>.<YYYYMMDD>
+    "latest-43.20260810",
+    "testing-44.20260810",  # dated build named in issue #829
+    "stable-20260810",  # <stream>-<YYYYMMDD>
+    "44.20260810",  # bare dated build
+    "42",  # Fedora-version alias
+    "42-43.20260810",
+    "42-20260810",
+    "0123456789abcdef0123456789abcdef01234567",  # full commit SHA tag: Dakota promote/rollback target
+)
+
+# Tags the backlog cleanup exists to remove.
+DELETABLE_TAG_SAMPLES = (
+    "abc1234",  # short commit tag from generate-tags; only full SHAs are rollback targets
+    "abc1234-latest-44.20260810",  # commit tag from generate-tags
+    "pr-123-testing-44.20260810",  # PR image tag
+    "sha256-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.sig",
+    "sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+)
+
+QUANTIFIED_GROUP_PATTERN = re.compile(r"\)[?*+]")
+
+
+def load_workflow() -> dict[str, Any]:
+    """Load the org-wide cleanup workflow."""
+    assert WORKFLOW_PATH.is_file(), f"Workflow not found: {WORKFLOW_PATH}"
+    return yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+
+
+def cleanup_job(workflow: dict[str, Any]) -> dict[str, Any]:
+    return workflow.get("jobs", {}).get("cleanup", {})
+
+
+def cleanup_steps(workflow: dict[str, Any]) -> list[dict[str, Any]]:
+    steps = cleanup_job(workflow).get("steps", [])
+    action_steps = [
+        s for s in steps if s.get("uses", "").endswith("bootc-build/ghcr-cleanup")
+    ]
+    assert action_steps, "Workflow must contain at least one cleanup step"
+    return action_steps
+
+
+def keep_tags_pattern(workflow: dict[str, Any]) -> str:
+    pattern = cleanup_job(workflow).get("env", {}).get("GHCR_CLEANUP_KEEP_TAGS")
+    assert isinstance(pattern, str) and pattern.strip(), (
+        "cleanup job must define GHCR_CLEANUP_KEEP_TAGS"
+    )
+    return pattern
+
+
+def assert_no_quantified_group(pattern: str) -> None:
+    """safe-regex2 rejects any quantified group; keep groups unquantified."""
+    if QUANTIFIED_GROUP_PATTERN.search(pattern):
+        raise ValueError(
+            f"exclude-tags regex quantifies a group, which safe-regex2 rejects: {pattern}"
+        )
 
 
 @pytest.fixture(scope="module")
@@ -209,3 +280,74 @@ class TestGhcrCleanupWorkflow:
                 assert int(step_with["keep-n-untagged"]) >= 1
             if "older-than" in step_with:
                 assert str(step_with["older-than"]).strip()
+
+
+class TestGhcrCleanupRetention:
+    """Guards for release-tag retention and the dry-run preview gate."""
+
+    def test_composite_declares_retention_inputs(self, manifest: dict[str, Any]):
+        inputs = manifest.get("inputs", {})
+        for name in ("exclude-tags", "use-regex", "dry-run"):
+            assert name in inputs, f"Declared inputs must include '{name}'"
+
+    def test_keep_tags_regex_protects_release_tags(self):
+        regex = re.compile(keep_tags_pattern(load_workflow()))
+        unprotected = [
+            tag for tag in PROTECTED_TAG_SAMPLES if not regex.fullmatch(tag)
+        ]
+        assert not unprotected, (
+            f"cleanup would delete protected release tags: {unprotected}"
+        )
+
+    def test_keep_tags_regex_leaves_backlog_deletable(self):
+        regex = re.compile(keep_tags_pattern(load_workflow()))
+        protected = [tag for tag in DELETABLE_TAG_SAMPLES if regex.fullmatch(tag)]
+        assert not protected, (
+            f"cleanup would never delete these backlog tags: {protected}"
+        )
+
+    def test_keep_tags_regex_protects_full_commit_sha(self):
+        regex = re.compile(keep_tags_pattern(load_workflow()))
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        assert len(sha) == 40
+        assert regex.fullmatch(sha), (
+            "Dakota promotes and rolls back by full commit SHA, so a 40-char SHA tag must be protected"
+        )
+        assert not regex.fullmatch(sha[:-1]), "only full 40-char SHAs are rollback targets"
+        assert not regex.fullmatch(sha + "0"), "only full 40-char SHAs are rollback targets"
+
+    def test_keep_tags_regex_is_safe_regex_compatible(self):
+        assert_no_quantified_group(keep_tags_pattern(load_workflow()))
+
+    def test_guard_rejects_quantified_group(self):
+        with pytest.raises(ValueError, match="quantifies a group"):
+            assert_no_quantified_group("^(stable-[0-9]+)?$")
+
+    def test_cleanup_steps_apply_keep_tags_and_preview(self):
+        workflow = load_workflow()
+        for step in cleanup_steps(workflow):
+            step_with = step.get("with", {})
+            assert step_with.get("use-regex") is True, (
+                "exclude-tags must be read as one regular expression"
+            )
+            assert (
+                step_with.get("exclude-tags") == "${{ env.GHCR_CLEANUP_KEEP_TAGS }}"
+            )
+            assert step_with.get("dry-run") == "${{ env.GHCR_CLEANUP_DRY_RUN }}"
+
+    def test_scheduled_runs_preview_by_default(self):
+        workflow = load_workflow()
+        triggers = workflow.get("on") or workflow.get(True)
+        assert triggers is not None, "workflow must keep its triggers"
+        assert triggers.get("schedule"), "weekly schedule must stay enabled"
+
+        dispatch = triggers.get("workflow_dispatch", {})
+        dry_run = dispatch.get("inputs", {}).get("dry-run", {})
+        assert dry_run.get("type") == "choice"
+        assert dry_run.get("options") == ["true", "false"]
+        assert dry_run.get("default") == "true"
+
+        expression = cleanup_job(workflow).get("env", {}).get("GHCR_CLEANUP_DRY_RUN")
+        assert expression == "${{ inputs.dry-run || 'true' }}", (
+            "scheduled runs carry no inputs, so the expression must fall back to preview"
+        )

@@ -33,7 +33,7 @@ rules:
       - reusable-execute-release.yml:142
       - reusable-execute-release.yml:213
       - reusable-release-gate.yml:114
-      - reusable-release.yml:418
+      - reusable-release.yml:461
       - reusable-vulnerability-scan.yml:81
       - reusable-vulnerability-scan.yml:89
       - reusable-vulnerability-scan.yml:95

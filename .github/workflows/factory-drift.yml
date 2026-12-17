@@ -29,9 +29,19 @@ jobs:
           client-id: ${{ secrets.MERGERAPTOR_APP_ID }}
           private-key: ${{ secrets.MERGERAPTOR_PRIVATE_KEY }}
           owner: projectbluefin
-          # Don't request broad permissions; the downstream steps only need
-          # to read workflow files from specific consumer repos.
+          # Don't request broad permissions. The fetch and detect steps only
+          # read workflow files, but the "File issues for drift" step files
+          # the report with this same token, so it also needs to create
+          # issues in every consumer repo. The workflow-level `permissions:`
+          # block above grants `GITHUB_TOKEN`, not this App token: an App
+          # token only holds the `permission-*` inputs requested here.
+          #
+          # Without `repositories:` the issues write covers every repo the App
+          # is installed on. Keep this list equal to CONSUMER_REPOS below;
+          # test_app_token_issue_permissions.py fails if the two diverge.
+          repositories: dakota,common,bonedigger
           permission-contents: read
+          permission-issues: write
 
       - name: Fetch workflow files
         env:

@@ -1,0 +1,262 @@
+name: Reusable — Re-run failed PR checks after shared-CI incidents
+
+# When an outside service (Sigstore's Rekor, a registry, a mirror) breaks CI, the
+# hive files a `[shared-ci]` incident in the affected repository. Every pull
+# request whose check failed during the outage stays red until its jobs are run
+# again. The hive's own sweep does those re-runs for some repositories, but not
+# for projectbluefin's: re-running jobs needs Actions write, which its App does
+# not have there by owner decision.
+#
+# A workflow's own GITHUB_TOKEN can re-run jobs in its own repository, so this
+# reusable workflow needs no App and no secrets. A caller in each repository runs
+# it hourly; it re-runs the failed check on every open PR whose failure completed
+# after the outage opened and leaves one marker comment per PR per incident. It
+# never closes or comments on the incident itself.
+#
+# Consumer adoption — add to your repo:
+#
+#   .github/workflows/shared-ci-rerun.yml:
+#     name: Re-run CI after a shared outage
+#     on:
+#       schedule:
+#         - cron: '23 * * * *'
+#       workflow_dispatch:
+#     permissions: {}
+#     jobs:
+#       rerun:
+#         permissions:
+#           actions: write
+#           checks: read
+#           issues: read
+#           pull-requests: write
+#           contents: read
+#         uses: projectbluefin/actions/.github/workflows/reusable-shared-ci-rerun.yml@v1
+#
+# The marker is `<!-- hive-shared-ci-rerun-<incident number> -->`, the same one
+# the hive's sweep writes, so both sides treat a PR as already handled.
+
+on:
+  workflow_call:
+    # requires: any
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Re-run failed checks after shared-CI incidents
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      checks: read
+      issues: read
+      pull-requests: write
+      contents: read
+    steps:
+      - name: Re-run failed PR checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          warn() {
+            echo "::warning::$*"
+          }
+
+          DEFAULT_BRANCH=$(gh api "repos/$REPO" | jq -r '.default_branch // empty')
+          if [ -z "$DEFAULT_BRANCH" ]; then
+            echo "::error::Could not resolve the default branch of $REPO"
+            exit 1
+          fi
+
+          # Open incidents are issues authored by hivecommons-hive whose title
+          # starts with [shared-ci]. The check they broke is the body's
+          # "- Check:" bullet, with backticks stripped and any trailing note
+          # ("red on main, ...") dropped; older incidents without that bullet
+          # fall back to the first bullet of "## Affected checks".
+          INCIDENTS=$(gh api --paginate \
+            "repos/$REPO/issues?state=open&creator=app/hivecommons-hive&per_page=100" \
+            | jq -r '
+              def section($name):
+                split("\n")
+                | reduce .[] as $line (
+                    {inside: false, done: false, lines: []};
+                    if .done then .
+                    elif ($line | test("^##\\s*" + $name + "\\s*$")) then .inside = true
+                    elif (.inside and ($line | test("^##\\s"))) then .done = true
+                    elif .inside then .lines += [$line]
+                    else . end)
+                | .lines | join("\n");
+
+              def check_name:
+                sub("^[[:space:]]*[-*][[:space:]]+Check:[[:space:]]*"; "")
+                | sub("[[:space:]]+$"; "")
+                | (([capture("^`(?<name>[^`]+)`")] | .[0].name)
+                   // (sub("[,;(].*$"; "") | sub("[[:space:]]+$"; "")));
+
+              def affected_check:
+                (.body // "") as $body
+                | ($body
+                   | split("\n")
+                   | map(select(test("^[[:space:]]*[-*][[:space:]]+Check:[[:space:]]*")))
+                   | (.[0] // "")) as $bullet
+                | if $bullet != "" then ($bullet | check_name)
+                  else
+                    ($body
+                     | section("Affected checks")
+                     | split("\n")
+                     | map(select(test("^[[:space:]]*[-*][[:space:]]")))
+                     | (.[0] // "")
+                     | sub("^[[:space:]]*[-*][[:space:]]+"; "")
+                     | gsub("`"; "")
+                     | sub("[,;].*$"; "")
+                     | sub("[[:space:]]+$"; ""))
+                  end;
+
+              .[]
+              | select(.pull_request == null)
+              | select(.user.login == "hivecommons-hive[bot]")
+              | select(.title | startswith("[shared-ci]"))
+              | (affected_check) as $check
+              | select($check != "")
+              | [.number, .created_at, $check] | @tsv
+            ')
+
+          if [ -z "$INCIDENTS" ]; then
+            echo "No open [shared-ci] incidents for $REPO."
+            exit 0
+          fi
+
+          PRS=$(gh pr list --repo "$REPO" --state open --limit 1000 \
+            --json number,headRefOid)
+
+          while IFS=$'\t' read -r INCIDENT CREATED CHECK; do
+            [ -n "${INCIDENT:-}" ] || continue
+            echo "Incident #$INCIDENT: check '$CHECK' (opened $CREATED)"
+
+            # Runs of the check on every default-branch commit since the
+            # incident opened, plus the commit that was the tip when it opened
+            # (where a plain re-run recovers), so a later push does not hide the
+            # run that first proved recovery. With no commits, the tip carries them.
+            if ! COMMITS=$(gh api --method GET "repos/$REPO/commits" \
+              -f "sha=$DEFAULT_BRANCH" -f "since=$CREATED" -f "per_page=100"); then
+              warn "Could not list $DEFAULT_BRANCH commits since $CREATED; skipping incident #$INCIDENT"
+              continue
+            fi
+            if ! BASE_COMMITS=$(gh api --method GET "repos/$REPO/commits" \
+              -f "sha=$DEFAULT_BRANCH" -f "until=$CREATED" -f "per_page=1"); then
+              warn "Could not read the $DEFAULT_BRANCH tip at $CREATED; skipping incident #$INCIDENT"
+              continue
+            fi
+            # API responses go to jq on stdin: one argv string is capped at
+            # 128 KiB, which ~20 commits or ~40 check runs already exceed.
+            SHAS=$(printf '%s\n%s\n' "$COMMITS" "$BASE_COMMITS" \
+              | jq -rs '[.[][].sha] | unique | .[]')
+            [ -n "$SHAS" ] || SHAS=$DEFAULT_BRANCH
+
+            RUN_PAGES=''
+            for SHA in $SHAS; do
+              if ! SHA_RUNS=$(gh api --method GET \
+                "repos/$REPO/commits/$SHA/check-runs" \
+                -f "check_name=$CHECK" -f "per_page=100"); then
+                RUN_PAGES=''
+                break
+              fi
+              RUN_PAGES+="$SHA_RUNS"$'\n'
+            done
+            if [ -z "$RUN_PAGES" ]; then
+              warn "Could not read check runs for '$CHECK' on $DEFAULT_BRANCH; skipping incident #$INCIDENT"
+              continue
+            fi
+            RUNS=$(jq -cs '[.[].check_runs[]?]' <<<"$RUN_PAGES")
+
+            # The incident is over only when the newest completed run started
+            # after the incident opened concluded success. The outage ended
+            # where the trailing run of successes begins: that first success's
+            # completed_at is the proof timestamp, and its started_at bounds
+            # which PR failures the incident can explain. Later successes on
+            # main must not move the bound forward.
+            PROVEN=$(jq -r --arg since "$CREATED" '
+              [ .[]
+                | select(.status == "completed" and (.started_at // "") > $since) ]
+              | sort_by(.started_at // "") as $runs
+              | select(($runs | length) > 0 and ($runs | last | .conclusion) == "success")
+              | ([ range(0; $runs | length)
+                   | select($runs[.].conclusion != "success") ] | last // -1) as $miss
+              | $runs[$miss + 1]
+              | [(.completed_at // .started_at // ""), (.started_at // "")]
+              | @tsv
+            ' <<<"$RUNS")
+            IFS=$'\t' read -r PROVEN PROVEN_STARTED <<<"$PROVEN"
+
+            if [ -z "$PROVEN" ] || [ -z "$PROVEN_STARTED" ]; then
+              echo "Incident #$INCIDENT is not over; skipping."
+              continue
+            fi
+
+            MARKER="<!-- hive-shared-ci-rerun-$INCIDENT -->"
+
+            while IFS=$'\t' read -r PR HEAD; do
+              [ -n "${PR:-}" ] || continue
+
+              if ! COMMENTS=$(gh api --paginate \
+                "repos/$REPO/issues/$PR/comments?per_page=100" | jq -r '.[].body'); then
+                warn "Could not read comments for PR #$PR; skipping"
+                continue
+              fi
+
+              if grep -Fq -- "$MARKER" <<<"$COMMENTS"; then
+                echo "PR #$PR already handled for incident #$INCIDENT."
+                continue
+              fi
+
+              if ! PR_RUNS=$(gh api --method GET \
+                "repos/$REPO/commits/$HEAD/check-runs" \
+                -f "check_name=$CHECK" -f "per_page=100"); then
+                warn "Could not read '$CHECK' check runs for PR #$PR; skipping"
+                continue
+              fi
+
+              # Only a failure completed after the incident opened and started
+              # before the default-branch success that proved it over is ours: a
+              # failure from before the incident belongs to an older one, a
+              # failure that started after the outage ended is ordinary, and a
+              # pass or a pending run needs nothing.
+              RUN=$(jq -c --arg since "$CREATED" --arg before "$PROVEN_STARTED" '
+                ([ .check_runs[]? ] | sort_by(.started_at // "") | last) as $run
+                | if $run != null
+                     and $run.conclusion == "failure"
+                     and (($run.completed_at // "") > $since)
+                     and (($run.started_at // "") != "")
+                     and ($run.started_at < $before)
+                  then $run
+                  else null
+                  end
+              ' <<<"$PR_RUNS")
+
+              if [ "$RUN" = "null" ]; then
+                continue
+              fi
+
+              RUN_ID=$(jq -r '
+                (.details_url // "")
+                | try capture("/actions/runs/(?<id>[0-9]+)") catch null
+                | if . == null then empty else .id end
+              ' <<<"$RUN")
+
+              if [ -z "$RUN_ID" ]; then
+                warn "PR #$PR: '$CHECK' has no single Actions run in details_url; skipping"
+                continue
+              fi
+
+              if ! gh run rerun "$RUN_ID" --failed -R "$REPO"; then
+                warn "PR #$PR: GitHub refused to re-run run $RUN_ID (already queued or too old); skipping"
+                continue
+              fi
+
+              if ! gh pr comment "$PR" --repo "$REPO" --body "$MARKER
+          Re-ran the failed \`$CHECK\` jobs after shared-CI incident #$INCIDENT ended (\`$CHECK\` passed on $DEFAULT_BRANCH at $PROVEN)."; then
+                warn "PR #$PR: re-ran run $RUN_ID but could not post the marker comment"
+              fi
+            done < <(jq -r '.[] | [.number, .headRefOid] | @tsv' <<<"$PRS")
+          done <<<"$INCIDENTS"

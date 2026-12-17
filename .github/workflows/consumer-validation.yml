@@ -33,6 +33,20 @@ jobs:
 
           changed_files="$(gh pr diff "${PR_NUMBER}" --repo "${GH_REPO}" --name-only)"
           requires_validation=false
+          release_only_only=true
+
+          # A workflow that creates a release has no non-publishing path: a
+          # real consumer run publishes a release. docs/skills/
+          # consumer-validation.md allows "N/A — <reason>" for it, but only
+          # when every consumer-facing file in the diff is that workflow.
+          is_release_only_workflow() {
+            case "$1" in
+              .github/workflows/reusable-release.yml)
+                return 0
+                ;;
+            esac
+            return 1
+          }
 
           while IFS= read -r file; do
             [ -z "${file}" ] && continue
@@ -41,7 +55,9 @@ jobs:
               bootc-build/*/action.yml|issue-lifecycle/action.yml|prow-labels/action.yml|.github/workflows/reusable-*.yml)
                 echo "Consumer-facing change detected: ${file}"
                 requires_validation=true
-                break
+                if ! is_release_only_workflow "${file}"; then
+                  release_only_only=false
+                fi
                 ;;
             esac
           done <<< "${changed_files}"
@@ -68,10 +84,23 @@ jobs:
               return
             fi
 
-            if ! printf '%s\n' "${line}" | grep -Eq "${regex}"; then
-              echo "::error::${label} must contain ${hint}"
-              missing=1
+            if printf '%s\n' "${line}" | grep -Eq "${regex}"; then
+              return
             fi
+
+            # Release-only workflows cannot be exercised without publishing a
+            # release. Require "N/A — <reason>", not a bare N/A or placeholder.
+            if [ "${release_only_only}" = "true" ] \
+              && printf '%s\n' "${line}" | grep -Eq "^${label}:[[:space:]]+N/A[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+"; then
+              if printf '%s\n' "${line}" | grep -qiE 'TODO|TBD'; then
+                echo "::error::${label} N/A reason must explain why no consumer run can exercise this change."
+                missing=1
+              fi
+              return
+            fi
+
+            echo "::error::${label} must contain ${hint}"
+            missing=1
           }
 
           require_line \

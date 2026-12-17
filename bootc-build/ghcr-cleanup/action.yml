@@ -15,6 +15,15 @@ inputs:
   keep-n-untagged:
     description: "Minimum number of untagged images to keep"
     default: "7"
+  exclude-tags:
+    description: "Tags to always preserve. Comma-separated wildcards, or one regular expression when use-regex is true"
+    default: ""
+  use-regex:
+    description: "Treat exclude-tags as one regular expression instead of comma-separated wildcards"
+    default: "false"
+  dry-run:
+    description: "Log every deletion without performing it"
+    default: "false"
   github-token:
     description: "Token with packages:write permission"
     required: true
@@ -29,4 +38,7 @@ runs:
         older-than: ${{ inputs.older-than }}
         keep-n-tagged: ${{ inputs.keep-n-tagged }}
         keep-n-untagged: ${{ inputs.keep-n-untagged }}
+        exclude-tags: ${{ inputs.exclude-tags }}
+        use-regex: ${{ inputs.use-regex }}
+        dry-run: ${{ inputs.dry-run }}
         token: ${{ inputs.github-token }}
