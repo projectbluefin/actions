@@ -62,7 +62,7 @@ plus a zero-required-input interface that must keep passing. See
 |---|---|
 | `bootc-build/generate-tags/generate_tags.sh` | `tests/bats/test_generate_tags.bats` |
 | `actions/check-token-health/check_token_health.sh` | `tests/bats/test_check_token_health.bats` |
-| `actions/find-alert-issue/find_alert_issue.sh` | `tests/bats/test_find_alert_issue.bats` (15 tests) |
+| `actions/find-alert-issue/find_alert_issue.sh` | `tests/bats/test_find_alert_issue.bats` (17 tests) |
 | `scripts/resolve_digests.sh` | `tests/bats/test_resolve_digests.bats` (10 tests) |
 | `scripts/verify_signatures.sh` | `tests/bats/test_verify_signatures.bats` (15 tests) |
 | `scripts/release_gate.sh` | `tests/bats/test_release_gate.bats` |

@@ -21,6 +21,11 @@
 # issues created by the trusted account.
 #
 # The caller needs `issues: read` (the alert job already has `issues: write`).
+#
+# A transient GitHub outage during the read-only listing is retried (3 attempts
+# two seconds apart) before the step fails, so a brief 5xx does not silently
+# drop the alert. Every attempt failing still fails the step: an unreadable list
+# is never reported as "no issue" (projectbluefin/actions#840).
 
 name: Find Alert Issue
 description: |

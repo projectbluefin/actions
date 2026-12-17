@@ -26,6 +26,14 @@ on:
         default: ""
         required: false
         type: string
+      sbom_digest_binding:
+        description: >-
+          Artifact mode only. Pick the build run whose SBOM artifact holds an
+          image-digest file equal to the digest of image:stream_name, and fail
+          instead of publishing a placeholder when none matches.
+        default: false
+        required: false
+        type: boolean
       sbom_artifact:
         description: "SBOM artifact name to download from the build run"
         default: sbom-bluefin
@@ -299,8 +307,39 @@ jobs:
           BUILD_WORKFLOW: ${{ inputs.build_workflow }}
           BUILD_BRANCH: ${{ inputs.build_branch }}
           REPOSITORY: ${{ github.repository }}
+          SBOM_DIGEST_BINDING: ${{ inputs.sbom_digest_binding }}
+          SBOM_ARTIFACT: ${{ inputs.sbom_artifact }}
+          IMAGE: ${{ needs.normalize-image.outputs.image }}
+          STREAM_NAME: ${{ inputs.stream_name }}
         run: |
           set -euo pipefail
+          if [[ "${SBOM_DIGEST_BINDING}" == "true" ]]; then
+            expected="$(skopeo inspect --format '{{.Digest}}' \
+              "docker://${IMAGE}:${STREAM_NAME}" 2>/dev/null || true)"
+            if [[ ! "${expected}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Could not resolve a valid digest for ${IMAGE}:${STREAM_NAME}"
+              exit 1
+            fi
+            runs=$(gh run list --repo "${REPOSITORY}" \
+              --workflow "${BUILD_WORKFLOW}" --branch "${BUILD_BRANCH}" \
+              --status success --limit 100 --json databaseId)
+            scratch=$(mktemp -d)
+            trap 'rm -rf -- "${scratch}"' EXIT
+            while IFS= read -r run_id; do
+              candidate="${scratch}/${run_id}"
+              gh run download "${run_id}" --repo "${REPOSITORY}" \
+                --name "${SBOM_ARTIFACT}" --dir "${candidate}" || continue
+              [[ -f "${candidate}/image-digest" ]] || continue
+              if [[ "$(<"${candidate}/image-digest")" == "${expected}" ]]; then
+                echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
+                echo "digest=${expected}" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done < <(jq -r '.[].databaseId' <<<"${runs}")
+            echo "::error::No retained SBOM matches digest ${expected}"
+            exit 1
+          fi
+
           RUN=$(gh run list \
             --workflow "${BUILD_WORKFLOW}" \
             --branch "${BUILD_BRANCH}" \
@@ -358,10 +397,14 @@ jobs:
         env:
           IMAGE: ${{ needs.normalize-image.outputs.image }}
           STREAM_NAME: ${{ inputs.stream_name }}
+          MATCHED_DIGEST: ${{ steps.build_run.outputs.digest }}
         run: |
           set -euo pipefail
-          DIGEST=$(skopeo inspect --format '{{.Digest}}' \
-            "docker://${IMAGE}:${STREAM_NAME}" 2>/dev/null || echo "")
+          DIGEST="${MATCHED_DIGEST}"
+          if [[ -z "${DIGEST}" ]]; then
+            DIGEST=$(skopeo inspect --format '{{.Digest}}' \
+              "docker://${IMAGE}:${STREAM_NAME}" 2>/dev/null || echo "")
+          fi
           if [[ -z "${DIGEST}" ]]; then
             echo "::warning::Could not fetch digest for ${IMAGE}:${STREAM_NAME} — using placeholder"
             DIGEST="sha256:unknown"
@@ -396,7 +439,7 @@ jobs:
         id: download-sbom-artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: inputs.generate_sbom_inline == false
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.sbom_digest_binding }}
         with:
           name: ${{ inputs.sbom_artifact }}
           run-id: ${{ steps.build_run.outputs.run_id }}

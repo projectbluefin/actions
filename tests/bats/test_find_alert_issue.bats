@@ -19,6 +19,8 @@
 #   - matching works across paginated responses
 #   - the requested issue state reaches the API call
 #   - a failed API call fails the step instead of reporting "no issue"
+#   - a transient failure is retried and the alert is still found (#840)
+#   - retries stop at the configured attempt count and the step still fails
 #   - a newline in the author cannot start its own workflow command
 
 setup() {
@@ -36,6 +38,8 @@ setup() {
   export TITLE="[CI] Tests failed"
   export AUTHOR="github-actions[bot]"
   export STATE="all"
+  export FIND_ALERT_ATTEMPTS=3
+  export FIND_ALERT_RETRY_DELAY=0
 
   cat > "${MOCK_DIR}/gh" <<'MOCK'
 #!/usr/bin/env bash
@@ -230,6 +234,51 @@ MOCK
   [ "$status" -ne 0 ]
   [ -f "${MOCK_DIR}/gh_calls" ]
   [ "$(grep -c '^issue_number=' "$GITHUB_OUTPUT")" = 0 ]
+}
+
+@test "retries a transient API failure and still finds the alert issue" {
+  # A brief GitHub outage must not drop the alert (#840): the read-only listing
+  # is retried, and the second, healthy call reports the real issue.
+  cat > "${MOCK_DIR}/gh" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${MOCK_DIR}/gh_calls"
+count_file="${MOCK_DIR}/gh_count"
+count=$(cat "$count_file" 2>/dev/null || echo 0)
+count=$((count + 1))
+printf '%s' "$count" > "$count_file"
+if [ "$count" -eq 1 ]; then
+  echo "HTTP 503: No server is currently available to service your request" >&2
+  exit 1
+fi
+cat "${PAGES_FILE}"
+MOCK
+  chmod +x "${MOCK_DIR}/gh"
+  write_pages "[[$(issue_json 3 "$TITLE" 'github-actions[bot]')]]"
+
+  run bash "$SCRIPT"
+
+  [ "$status" -eq 0 ]
+  [ "$(output_issue_number)" = "3" ]
+  [ "$(wc -l < "${MOCK_DIR}/gh_calls")" -eq 2 ]
+  [[ "$output" == *"attempt 1/3"* ]]
+}
+
+@test "stops retrying after the configured attempt count and still fails" {
+  export FIND_ALERT_ATTEMPTS=2
+  cat > "${MOCK_DIR}/gh" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${MOCK_DIR}/gh_calls"
+echo "HTTP 503: No server is currently available to service your request" >&2
+exit 1
+MOCK
+  chmod +x "${MOCK_DIR}/gh"
+
+  run bash "$SCRIPT"
+
+  [ "$status" -ne 0 ]
+  [ "$(wc -l < "${MOCK_DIR}/gh_calls")" -eq 2 ]
+  [ "$(grep -c '^issue_number=' "$GITHUB_OUTPUT")" = 0 ]
+  [[ "$output" == *"Could not list issues after 2 attempt(s)"* ]]
 }
 
 @test "does not let a newline in the author start its own workflow command" {
