@@ -157,9 +157,7 @@ fixing a rule here fixes it for every consumer, instead of one copy per repo.
 `projectbluefin/actions` **cannot** call its own reusable with `uses:` — the
 `check-self-repository-references.py` gate rejects implementation-time
 self-references so a repo never depends on a not-yet-released `@v1` of itself.
-So, exactly as `factory-drift.yml` runs the canonical
-`scripts/validate_thin_caller.py` directly instead of via
-`reusable-thin-caller-gate.yml`, this repo runs the gate directly in
+So this repo runs the gate directly in
 `.github/workflows/pinned-fetches.yml`:
 
 ```yaml
