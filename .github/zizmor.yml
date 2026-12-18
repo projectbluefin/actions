@@ -41,9 +41,7 @@ rules:
     ignore:
       # App tokens minted with owner: scope and no repositories: list. The
       # callers need cross-repository access to consumer repos by design
-      # (factory drift reads consumer workflows; cadence and automerge act on
-      # the calling consumer repo).
-      - factory-drift.yml:31
+      # (cadence and automerge act on the calling consumer repo).
       - reusable-pkg-cadence.yml:89
       - reusable-pkg-cadence.yml:93
       - reusable-renovate-automerge.yml:104

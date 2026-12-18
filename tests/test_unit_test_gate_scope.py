@@ -52,8 +52,6 @@ _YAML_TOKEN = re.compile(r"[A-Za-z0-9_.-]+\.ya?ml")
 # named below are not entries: they were blind under the filter this gate was
 # written against and are kept here only for history.
 #
-#   .github/workflows/factory-drift.yml — guarded by
-#       tests/test_factory_drift_thin_caller_check.py
 #   .github/workflows/reusable-pkg-cadence.yml — guarded by
 #       tests/test_pkg_cadence_intervals.py
 #   .github/workflows/reusable-thin-caller-gate.yml — guarded by

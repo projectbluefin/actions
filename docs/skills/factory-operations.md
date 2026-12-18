@@ -348,11 +348,11 @@ and they have opposite remediations. Read the app-token step's own log before as
 
 The 422 form is **not trigger-dependent**: it fails identically on `schedule` and on
 `workflow_dispatch`, because installation permissions are a property of the App, not of the event.
-Do not chase a schedule-versus-dispatch difference. The confirming cross-check is `factory-drift.yml`,
-which mints a token from the same App with `permission-contents: read` and succeeds — proving the
-credentials and the installation are fine and only the requested *permission* is missing. Remediate by
-granting the App that permission on the target repo and approving the new permission on the
-installation.
+Do not chase a schedule-versus-dispatch difference. The confirming cross-check is a workflow that
+mints a token from the same App with only permissions the installation already grants (for example
+`permission-contents: read`) and succeeds — proving the credentials and the installation are fine
+and only the requested *permission* is missing. Remediate by granting the App that permission on
+the target repo and approving the new permission on the installation.
 
 **`MERGERAPTOR_APP_ID` is a `secrets.*` value, not a `vars.*` value** — see the approved-secrets
 table in `docs/skills/supply-chain.md`. Passing `vars.MERGERAPTOR_APP_ID` to
