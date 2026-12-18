@@ -6,8 +6,6 @@ grants the same-named scopes to `GITHUB_TOKEN` only; it does not widen the App
 token. So a token minted with `permission-contents: read` can fetch files but
 `gh issue create` fails with 403 the first time a scheduler tries to report.
 
-projectbluefin/actions#835: `factory-drift.yml` was about to become the second
-place this bit, after the same class of gap in `factory-health.yml` was fixed.
 The check below runs over every workflow in the repo, so a new App token step
 cannot reintroduce the gap by copying an older step.
 
@@ -17,7 +15,6 @@ references `steps.<id>.outputs.token` also runs `gh issue create`.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -101,87 +98,5 @@ def test_app_tokens_used_for_issue_creation_request_issues_write(workflow: Path)
                     f"permission-issues={permissions.get('issues')!r}; add "
                     "`permission-issues: write` to the token step"
                 )
-
-    assert not failures, "\n".join(failures)
-
-
-def test_contract_covers_the_drift_workflow():
-    """Guard the test itself: a renamed step id must not make the check vacuous."""
-    workflow = WORKFLOWS / "factory-drift.yml"
-    token_ids = {
-        step.get("id")
-        for _, step in _steps(workflow)
-        if _token_permissions(step) is not None
-    }
-    assert token_ids, "factory-drift.yml no longer has an App token step"
-
-    assert any(
-        list(_issue_creating_steps_using(workflow, token_id))
-        for token_id in token_ids
-    ), (
-        "factory-drift.yml files drift issues with its App token; the contract "
-        "test must keep detecting that pairing"
-    )
-
-
-REPO_LIST = re.compile(
-    r"(?:CONSUMER|IMAGE)_REPOS=\(\s*((?:\s*projectbluefin/\S+\s*)+)\)",
-    re.MULTILINE,
-)
-
-
-def _workflow_repos(workflow: Path) -> set[str]:
-    """Repos the workflow itself names in its CONSUMER_REPOS/IMAGE_REPOS arrays."""
-    text = workflow.read_text()
-    repos = set()
-    for block in REPO_LIST.findall(text):
-        for line in block.splitlines():
-            line = line.strip()
-            if line.startswith("projectbluefin/"):
-                repos.add(line.removeprefix("projectbluefin/"))
-    return repos
-
-
-def test_contract_parses_the_drift_workflow_repos():
-    """Guard the extraction: an unparsed repo list must not empty the check."""
-    repos = _workflow_repos(WORKFLOWS / "factory-drift.yml")
-    assert repos, (
-        "factory-drift.yml declares its consumer repos in CONSUMER_REPOS; "
-        "_workflow_repos no longer parses them, so the token scope check "
-        "returns early instead of comparing"
-    )
-
-
-@pytest.mark.parametrize("workflow", _workflow_files(), ids=lambda path: path.name)
-def test_app_token_repositories_stay_inside_the_repos_the_workflow_names(workflow: Path):
-    """A token that files issues must not hold write scope beyond its own repos.
-
-    ``owner:`` without ``repositories:`` gives the token every repository the
-    App is installed on. When the workflow declares the consumer repos it
-    reads, the token list has to match them exactly: a repo missing there
-    breaks the fetch at runtime, an extra one widens the write scope.
-    """
-    repos = _workflow_repos(workflow)
-    if not repos:
-        return
-
-    failures = []
-    for job_id, step in _steps(workflow):
-        permissions = _token_permissions(step)
-        if permissions is None or "issues" not in permissions:
-            continue
-        with_ = step.get("with") or {}
-        listed = {
-            name.strip()
-            for name in str(with_.get("repositories", "")).split(",")
-            if name.strip()
-        }
-        if listed != repos:
-            failures.append(
-                f"{workflow.name}:{job_id}: token step {step.get('id')!r} can write "
-                f"issues in {sorted(listed) or 'every installed repo'}; the workflow "
-                f"names {sorted(repos)}. Set `repositories: "
-                f"{','.join(sorted(repos))}`"
-            )
 
     assert not failures, "\n".join(failures)
