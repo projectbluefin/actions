@@ -17,7 +17,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from scripts.issue_policy import protected_labels
+from scripts.issue_policy import lifecycle_mode, protected_labels
 from scripts.issue_status import prow_report
 
 PROW_CONFIG = ".github/prow.yaml"
@@ -206,6 +206,9 @@ def validate_config(catalog, config):
 
 def prepare(event, catalog, github, *, catalog_path=".github/issue-policy.json"):
     """Read immutable event identity and live API authority before upstream writes."""
+    if lifecycle_mode(catalog) == "verify-after-ship":
+        # Upstream Prow owns slash commands, triage and kind labels in this mode.
+        return None
     command = command_request(event.get("comment", {}).get("body"))
     if command is None:
         return None

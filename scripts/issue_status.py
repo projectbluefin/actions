@@ -157,8 +157,16 @@ def status_report(record, facts, catalog, context):
         raise ValueError("Unsupported delivery type")
     if "pull_request" in record:
         return _pr_report(record, facts, catalog)
+    verify_only = catalog.get("mode") == "verify-after-ship"
+    verification_rejected = bool(context.get("verification_rejected"))
     stage = context["stage"]
-    if stage not in STAGES:
+    if verify_only:
+        if verification_rejected:
+            if context.get("close"):
+                raise ValueError("Confirmed closure requires a verification stage and delivery evidence")
+        elif stage not in {"awaiting-release", "needs-verification"}:
+            raise ValueError("Unsupported issue stage")
+    elif stage not in STAGES:
         raise ValueError("Unsupported issue stage")
     labels = _labels(record)
     approved = context.get("approved", False)
@@ -170,20 +178,25 @@ def status_report(record, facts, catalog, context):
     complete_evidence = bool(evidence and all(evidence.get(key) for key in required))
     roles = {"Maintainer": []}
     maintainer = roles["Maintainer"]
-    status, actor = STAGES[stage], "Maintainer"
+    status = (
+        "Reporter reported the fix is still broken"
+        if verify_only and verification_rejected
+        else STAGES[stage]
+    )
+    actor = "Maintainer"
     reporter = NO_ACTION
     reporter_steps = []
     notification_action = None
     transition = "Maintainer accepts, asks for information, or closes."
     blockers = labels & {"blocked", "hold"}
-    independent_gate = "needs-human" in labels and not context.get("automatic_gate", False)
-    native_gates = set(context.get("active_gate_labels", labels & set(catalog.get("gate_labels", [])))) - {"blocked", "hold", "needs-human", "human-only"}
+    independent_gate = False if verify_only else ("needs-human" in labels and not context.get("automatic_gate", False))
+    native_gates = set() if verify_only else (set(context.get("active_gate_labels", labels & set(catalog.get("gate_labels", [])))) - {"blocked", "hold", "needs-human", "human-only"})
     effective_kind = context.get("kind", {label for label in labels if label.startswith("kind/")})
-    kind_missing = not effective_kind
-    stale = "triage/accepted" in labels and not approved
-    gated = bool(blockers or independent_gate or native_gates or kind_missing or context.get("kind_ambiguous") or not approved)
+    kind_missing = False if verify_only else (not effective_kind)
+    stale = False if verify_only else ("triage/accepted" in labels and not approved)
+    gated = bool(blockers or independent_gate or native_gates or kind_missing or (not verify_only and context.get("kind_ambiguous")) or not approved)
 
-    if kind_missing or context.get("kind_ambiguous"):
+    if not verify_only and (kind_missing or context.get("kind_ambiguous")):
         maintainer.append("Add exactly one `kind/*` label.")
     if stale:
         maintainer.append("Acceptance is out of date. Review the issue, then add `triage/accepted` again.")
@@ -201,10 +214,17 @@ def status_report(record, facts, catalog, context):
             f"Answer the question or decision behind {gate_names}, then remove it.",
             "Acceptance does not remove this gate or assign anyone.",
         ]
-    if human_only:
+    if not verify_only and human_only:
         maintainer.append("Reporter asked for humans only: no AI analysis or agent work.")
 
-    if tracking:
+    if verify_only and verification_rejected:
+        maintainer.extend([
+            "Review the reporter's reply and re-triage or follow up on the fix.",
+            "After a new fix merges, add `awaiting-release` again.",
+        ])
+        reporter = "No action needed until a maintainer asks a question or publishes a new fix."
+        transition = "Maintainer reviews the failure → new fix or close."
+    elif tracking:
         status = "Tracker, not a work item" + (
             " — " + " / ".join(sorted(blockers)) if blockers else ""
         )
@@ -322,7 +342,6 @@ def status_report(record, facts, catalog, context):
             reporter = "No action needed yet."
             transition = "Evidence added → reporter tests."
         else:
-            actor = "Reporter"
             target = (
                 f"image `{evidence['image']}`"
                 if delivery_type == "image"
@@ -335,11 +354,25 @@ def status_report(record, facts, catalog, context):
             ]
             if delivery_type == "release":
                 reporter_steps.append("Follow the install steps, including any image-installed helper update.")
-            maintainer.append("Review the reporter's reply.")
-            # The writer anchors instructions to the authorized request event.
-            # Reformatting its Verify text must not create a second notification.
-            notification_action = _action("verify-delivery", {key: evidence[key] for key in sorted(required - {"verify"})})
-            transition = "`Confirmed fixed` → closed; `Still broken` → back to triage."
+            if context.get("verification_timed_out"):
+                # The reply window closed with no answer. The maintainer decides
+                # now; the reporter is not pinged again for an expired report.
+                status = "Released, no reporter reply — a maintainer may close this report"
+                actor = "Maintainer"
+                maintainer.append(
+                    "The reporter's reply window closed on "
+                    + str(context.get("verification_deadline"))
+                    + ". Close this report with a stated reason, or leave it open while the reporter tests."
+                )
+                maintainer.append("Review the reporter's reply if they still answer.")
+                transition = "Maintainer closes with a reason, or the reporter replies."
+            else:
+                actor = "Reporter"
+                maintainer.append("Review the reporter's reply.")
+                # The writer anchors instructions to the authorized request event.
+                # Reformatting its Verify text must not create a second notification.
+                notification_action = _action("verify-delivery", {key: evidence[key] for key in sorted(required - {"verify"})})
+                transition = "`Confirmed fixed` → closed; `Still broken` → back to triage."
 
     if native_gates and not context.get("close"):
         gate_names = " / ".join(f"`{label}`" for label in sorted(native_gates))

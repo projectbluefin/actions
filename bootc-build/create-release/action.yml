@@ -14,6 +14,10 @@ inputs:
   tag:
     description: "Release tag to create (e.g. 2026-05-14-abc1234 or v1.2.3)"
     required: true
+  target-sha:
+    description: "Full source commit SHA for tag creation and generated notes; omit for GitHub's default target"
+    required: false
+    default: ""
   title:
     description: "GitHub Release title"
     required: true
@@ -210,16 +214,35 @@ runs:
         REPO:      ${{ inputs.repo }}
         TAG:       ${{ inputs.tag }}
         PREV_TAG:  ${{ steps.prev-sbom.outputs.tag }}
+        TARGET_SHA: ${{ inputs.target-sha }}
       run: |
         set -euo pipefail
-        PREV_ARGS=()
+        NOTE_ARGS=()
         if [[ -n "${PREV_TAG:-}" ]]; then
-          PREV_ARGS=(--field "previous_tag_name=${PREV_TAG}")
+          NOTE_ARGS+=(--field "previous_tag_name=${PREV_TAG}")
+        fi
+        if [[ -n "${TARGET_SHA}" ]]; then
+          if [[ ! "${TARGET_SHA}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::target-sha must be a full commit SHA"
+            exit 1
+          fi
+          # GitHub ignores target_commitish for existing tags, including a
+          # second promotion on the same UTC date. Never reuse a different cut.
+          refs=$(gh api "repos/${REPO}/git/matching-refs/tags/${TAG}")
+          exists=$(jq -r --arg ref "refs/tags/${TAG}" 'any(.[]; .ref == $ref)' <<<"${refs}")
+          if [[ "${exists}" == true ]]; then
+            actual=$(gh api "repos/${REPO}/commits/refs/tags/${TAG}" --jq .sha)
+            if [[ "${actual}" != "${TARGET_SHA,,}" ]]; then
+              echo "::error::Tag ${TAG} points to ${actual}, not ${TARGET_SHA}"
+              exit 1
+            fi
+          fi
+          NOTE_ARGS+=(--raw-field "target_commitish=${TARGET_SHA}")
         fi
         gh api "repos/${REPO}/releases/generate-notes" \
           --method POST \
           --field "tag_name=${TAG}" \
-          "${PREV_ARGS[@]}" \
+          "${NOTE_ARGS[@]}" \
           > _github_notes.json 2>/dev/null \
           || echo '{"name":"","body":""}' > _github_notes.json
 
@@ -359,6 +382,7 @@ runs:
         REPO:          ${{ inputs.repo }}
         TAG:           ${{ inputs.tag }}
         TITLE:         ${{ inputs.title }}
+        TARGET_SHA:    ${{ inputs.target-sha }}
         DRAFT:         ${{ inputs.draft }}
         PRERELEASE:    ${{ inputs.prerelease }}
         OVERFLOW_FOUND: ${{ steps.overflow.outputs.found }}
@@ -395,8 +419,13 @@ runs:
           CARD_ASSETS+=("release-card-dark.png")
         fi
 
+        TARGET_ARGS=()
+        if [[ -n "${TARGET_SHA}" ]]; then
+          TARGET_ARGS=(--target "${TARGET_SHA}")
+        fi
         URL=$(gh release create "${TAG}" \
           --repo           "${REPO}" \
+          "${TARGET_ARGS[@]}" \
           --title          "${TITLE}" \
           --notes-file     release-notes.md \
           ${DRAFT_FLAG} \
@@ -408,6 +437,22 @@ runs:
 
         echo "url=${URL}" >> "$GITHUB_OUTPUT"
         echo "Created release: ${URL}"
+
+    - name: Verify published release tag
+      if: inputs.target-sha != '' && inputs.draft != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ inputs.repo }}
+        TAG: ${{ inputs.tag }}
+        TARGET_SHA: ${{ inputs.target-sha }}
+      run: |
+        set -euo pipefail
+        actual=$(gh api "repos/${REPO}/commits/refs/tags/${TAG}" --jq .sha)
+        if [[ "${actual}" != "${TARGET_SHA,,}" ]]; then
+          echo "::error::Published ${TAG} points to ${actual}, not ${TARGET_SHA}"
+          exit 1
+        fi
 
     # ── Cleanup temp files ────────────────────────────────────────────────────
     - name: Cleanup

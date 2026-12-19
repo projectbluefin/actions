@@ -29,6 +29,17 @@ repository-owned. Lifecycle acceptance is not assignment or merge permission.
    Supply `repository`, `display_name`, unique `comment_marker`,
    `delivery.type` (`image` or `release`), the five canonical `stages`, `labels`,
    `retired_stages`, `standing_issues`, and explicit `label_aliases`.
+   For repositories where upstream `cncf/prow-github-actions` owns triage and
+   kind labels (`triage/*`, `kind/*`, `area/*`, `priority/*`, `needs-triage`,
+   `needs-kind`, `hold`, `blocked`, `lgtm`, `approved`), set
+   `"mode": "verify-after-ship"` in `.github/issue-policy.json` and define only
+   the two verify-after-ship stages (`awaiting-release`, `needs-verification`)
+   with empty `labels`, `retired_stages`, and `label_aliases`. In this mode,
+   the lifecycle engine, label sync, and API writer never add, remove, or sync
+   any label outside `awaiting-release` and `needs-verification`; `prow-labels`
+   becomes a no-op so upstream Prow remains the sole slash-command handler; and
+   a `Still broken` reply removes `needs-verification` without adding
+   `needs-triage` or `needs-human`.
    `bug_fields` and `feature_fields` declare the repository's required form
    headings; application intake must not inherit another consumer's field names.
    Alias values are canonical `kind/*` or `area/*` names, or `null` for an
@@ -65,7 +76,14 @@ repository-owned. Lifecycle acceptance is not assignment or merge permission.
 2. Prefer the shared `reusable-issue-lifecycle.yml@v1` conductor from a thin
    local caller: it checks out the trusted default branch without persisting
    credentials, serializes Prow before lifecycle, repairs after Prow failure,
-   and uploads previews/archives. Direct incident callers use
+   and uploads previews/archives. Preview-stage callers instead use
+   `reusable-issue-lifecycle-preview.yml@v1`, the read-only counterpart: it
+   has no `apply` input and no write-capable job, so its callers grant only
+   read permissions. The split into two files is forced by GitHub, which
+   validates nested job permissions against the caller's grant at startup
+   even for jobs an `if:` would skip (and `inputs` is unavailable in job
+   permissions), so a read-only mode cannot live in the same file as the
+   write-capable reconcile job. Direct incident callers use
    `projectbluefin/actions/issue-lifecycle@v1` explicitly because workflow-token
    issue writes do not trigger another workflow. The composite's optional
    `workspace` is for candidate data checkouts in read-only consumer previews;
@@ -141,6 +159,14 @@ repository-owned. Lifecycle acceptance is not assignment or merge permission.
   Only the original human reporter's ordinary `Confirmed fixed` or
   `Still broken` reply after that authorized request can confirm or reject it.
   Later Bot projection events do not move the reply cutoff.
+- A reporter's report waits for the reporter, but not forever. The reply window
+  closes 14 days after the authorized `needs-verification` grant, and the engine
+  measures it while reconciling the issue. An expired report is never closed by
+  the bot: the status report tells a maintainer that they may close the report on
+  GitHub with a stated reason, the same way an issue is declined today, and the
+  reporter is not pinged again for an expired report. A late `Confirmed fixed`
+  still closes the report, a renewed verification request restarts the window,
+  and Bot projections neither move the reply cutoff nor extend the window.
 - Renderer output is `{comment, notify_reporter, notification_action}`. The
   runtime combines the semantic action with the authorized request identity,
   repository, and issue number for mention deduplication. Never parse Markdown
@@ -181,7 +207,49 @@ commits and archives structural preflight plus the real runtime's `apply=false`
 plans. During bootstrap only, a reviewed first-party candidate branch may supply
 this preview interface/runtime; the fixed repository and read-only permissions
 remain mandatory. Replace the preview interface with `@v1` after publication;
-production callers always use `reusable-issue-lifecycle.yml@v1`.
+apply-capable production callers use `reusable-issue-lifecycle.yml@v1`, and
+preview-stage callers use its read-only counterpart (next paragraphs).
+
+The production caller itself has two shapes, and the preflight accepts
+exactly these:
+
+- **Read-only preview:** calls `reusable-issue-lifecycle-preview.yml` with
+  contents, actions, issues and pull-requests all `read`, and no `apply`
+  input. This is the shape for every new preview-stage caller.
+- **Apply-capable:** calls `reusable-issue-lifecycle.yml` with
+  `apply: ${{ github.event_name != 'workflow_dispatch' || inputs.apply }}`
+  and the write set (contents/actions read, issues/pull-requests write).
+
+Read-only permissions on the apply-capable workflow are refused: GitHub
+will not even start such a run, because its nested write job exceeds the
+caller's grant regardless of `apply`. Enabling writes is therefore a
+caller change with three parts in one PR: switch `uses:` to
+`reusable-issue-lifecycle.yml`, restore the write set, and wire `apply`
+as above.
+
+Callers merged before the preview workflow existed may still declare the
+write set with `apply: false` on the apply-capable workflow; the preflight
+accepts that legacy shape for compatibility. Migrate such callers to the
+preview workflow when next touching them.
+
+The managed `@v1` tag is the only accepted ref for both reusable workflows:
+`v1` is force-pushed to the current release on every green push, and the
+lifecycle engine re-verifies the running commit against the released `v1`
+tag before any write. The preflight refuses SHA pins and branch refs; a
+scanner that requires immutable refs needs an explicit `@v1` exception.
+
+The structural preflight rejects broad `cncf/prow-github-actions` reusable jobs
+and direct steps alongside a full-mode lifecycle caller. For full-mode callers,
+keep the constrained `projectbluefin/actions/prow-labels` wrapper; its internal
+pinned upstream action does not grant a second consumer workflow broad label or
+merge authority. When the catalog sets `"mode": "verify-after-ship"`, the
+preflight accepts upstream `cncf/prow-github-actions` alongside the lifecycle
+caller because each writer owns disjoint labels; `.github/prow.yaml` is optional
+(and if present must not configure `awaiting-release` or `needs-verification`),
+any workflow that independently mutates `awaiting-release` or
+`needs-verification` is still rejected, and native intake forms still require the
+single-choice `Automation preference` consent dropdown so setting
+`verify-after-ship` cannot bypass reporter consent.
 
 ## Common Rationalizations
 

@@ -263,7 +263,9 @@ Quick reference - for full details see [`composite-actions/action-reference.md`]
 | `discord-release-notify` | Post a release card to a Discord forum webhook (no-op without a webhook) |
 | `render-pr-body` | Render the testing-to-stable promotion PR body |
 | `render-gate-section` | Replace the gate checklist section of a promotion PR body in place |
+| `merge-label-guard` | Locate the fail-closed hold policy invoked immediately before merge/enrollment writes |
 | `check-token-health` | Fail fast when a token is expired, revoked, or missing required scopes |
+| `find-alert-issue` | Find the alert issue a workflow opened by exact title and creator; refuses to pick between two trusted matches |
 
 ---
 
@@ -599,6 +601,7 @@ Do not use this skill to:
 - Steps missing `shell: bash`.
 - Writing new scripts inside composite `run:` blocks when they exceed ~20 lines (extract to `scripts/` or a helper).
 - Using `github-token: ${{ secrets.GITHUB_TOKEN }}` without providing a default or supporting the caller's token.
+- Reading an image digest back from a mutable tag (`skopeo inspect :tag`) after a push: a stale registry read returns the previous image, which then gets signed. Take the digest from `buildah push --digestfile` and copy aliases from `@<digest>`.
 - Modifying action inputs or outputs without checking downstream compatibility in `docs/consumer-contract.yml`.
 
 ## Verification

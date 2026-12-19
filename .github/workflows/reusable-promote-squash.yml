@@ -130,9 +130,7 @@ on:
         type: string
         default: ''
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: promote-testing-to-main-${{ github.event.repository.name }}
@@ -259,10 +257,11 @@ jobs:
             PR_DATA=$(gh api graphql \
               -f query='query($owner: String!, $repo: String!, $head: String!, $base: String!) {
                 repository(owner: $owner, name: $repo) {
-                  pullRequests(headRefName: $head, baseRefName: $base, states: OPEN, first: 1) {
+                  pullRequests(headRefName: $head, baseRefName: $base, states: OPEN, first: 20) {
                     nodes {
                       id
                       number
+                      isCrossRepository
                       url
                       mergeQueueEntry {
                         id
@@ -276,7 +275,7 @@ jobs:
               -F repo="$REPO_NAME" \
               -F head="$PROMOTION_BRANCH" \
               -F base="$TARGET_BRANCH" \
-              --jq '.data.repository.pullRequests.nodes[0] // empty' 2>/dev/null) || PR_DATA=""
+              --jq '[.data.repository.pullRequests.nodes[] | select(.isCrossRepository | not)][0] // empty' 2>/dev/null) || PR_DATA=""
           fi
 
           if [ -n "$PR_DATA" ]; then
@@ -454,8 +453,8 @@ jobs:
             --base "$TARGET_BRANCH" \
             --head "$PROMOTION_BRANCH" \
             --state open \
-            --json number \
-            --jq '.[0].number // empty')
+            --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
 
           if [ -n "$PR_NUMBER" ]; then
             gh pr edit "$PR_NUMBER" \
@@ -496,24 +495,27 @@ jobs:
             echo "pr_url=${PR_URL}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Check do-not-merge label
-        if: steps.upsert.outputs.pr_number != ''
+      - name: Load merge label policy
+        id: merge-policy
+        uses: $/.github/actions/merge-label-guard
+
+      - name: Check merge-blocking labels
+        if: steps.upsert.outputs.pr_number != '' || steps.rebuild.outputs.pr_number != ''
         id: check-dnm
         run: |
-          blocked=$(gh pr view "${{ steps.upsert.outputs.pr_number }}" \
-            --repo "${{ github.repository }}" \
-            --json labels \
-            --jq 'any(.labels[].name; . == "do-not-merge")' 2>/dev/null || echo false)
-          echo "blocked=${blocked}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          bash "$MERGE_LABEL_GUARD" || { status=$?; [ "$status" -eq 3 ] && exit 0; exit "$status"; }
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.upsert.outputs.pr_number || steps.rebuild.outputs.pr_number }}
+          MERGE_LABEL_GUARD: ${{ steps.merge-policy.outputs.script }}
 
-      - name: Report do-not-merge label block
-        if: steps.upsert.outputs.pr_number != '' && steps.check-dnm.outputs.blocked == 'true'
+      - name: Report merge label block
+        if: steps.check-dnm.outputs.blocked == 'true'
         env:
-          PR_NUMBER: ${{ steps.upsert.outputs.pr_number }}
+          PR_NUMBER: ${{ steps.upsert.outputs.pr_number || steps.rebuild.outputs.pr_number }}
         run: |
-          echo "::notice::PR #${PR_NUMBER} has the do-not-merge label; auto-merge/queue enrollment skipped."
+          echo "::notice::PR #${PR_NUMBER} has a merge-blocking label; auto-merge/queue enrollment skipped."
 
       - name: Clear stale release labels on refresh
         if: ${{ !inputs.enqueue_promotion && steps.upsert.outputs.pr_number != '' }}
@@ -575,11 +577,18 @@ jobs:
       PR_NUMBER: ${{ needs.promote.outputs.pr_number }}
       PROMOTION_BRANCH: ${{ format('auto/promote-{0}-to-{1}', inputs.source_branch, inputs.target_branch) }}
     steps:
+      - name: Load merge label policy
+        id: merge-policy
+        uses: $/.github/actions/merge-label-guard
+
       - name: Post validate status after release gate
+        env:
+          MERGE_LABEL_GUARD: ${{ steps.merge-policy.outputs.script }}
         run: |
           set -euo pipefail
           SHA=$(gh api "repos/${{ github.repository }}/git/ref/heads/${PROMOTION_BRANCH}" \
             --jq '.object.sha')
+          bash "$MERGE_LABEL_GUARD" || { status=$?; [ "$status" -eq 3 ] && exit 0; exit "$status"; }
           gh api "repos/${{ github.repository }}/statuses/${SHA}" \
             -X POST \
             --field state=success \
@@ -588,8 +597,11 @@ jobs:
             --field target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
       - name: Enable auto-merge or enqueue verified promotion PR
+        env:
+          MERGE_LABEL_GUARD: ${{ steps.merge-policy.outputs.script }}
         run: |
           set -euo pipefail
+          bash "$MERGE_LABEL_GUARD" || { status=$?; [ "$status" -eq 3 ] && exit 0; exit "$status"; }
 
           # This job cannot start until the release gate succeeds. A failed
           # cosign or E2E check therefore never reaches either merge path.
@@ -606,6 +618,7 @@ jobs:
               echo "PR #${PR_NUMBER} is already queued"
               exit 0
             fi
+            bash "$MERGE_LABEL_GUARD" || { status=$?; [ "$status" -eq 3 ] && exit 0; exit "$status"; }
             # shellcheck disable=SC2016  # $id is a GraphQL variable, not a shell variable
             gh api graphql \
               -f query='mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{id}}}' \
@@ -621,6 +634,7 @@ jobs:
               exit 0
             fi
 
+            bash "$MERGE_LABEL_GUARD" || { status=$?; [ "$status" -eq 3 ] && exit 0; exit "$status"; }
             gh pr merge "$PR_NUMBER" \
               --repo "${{ github.repository }}" \
               --auto
@@ -641,13 +655,19 @@ jobs:
         with:
           script: |
             const title = 'ci: testing→main promotion conflict';
-            const existing = await github.rest.issues.listForRepo({
+            const existing = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
-              labels: 'area/ci,kind/bug',
+              labels: 'kind/bug',
               state: 'open',
+              per_page: 100,
             });
-            const open = existing.data.find(i => i.title === title);
+            const open = existing.find(
+              (issue) =>
+                !issue.pull_request
+                && issue.user?.login === 'github-actions[bot]'
+                && issue.title === title,
+            );
             if (open) {
               await github.rest.issues.update({
                 owner: context.repo.owner,
@@ -677,13 +697,19 @@ jobs:
             const title = 'ci: testing→main promotion conflict';
             const body = `## Promotion Conflict\n\n**Run:** ${runUrl}\n**Source SHA:** \`${testingSha}\`${prUrl ? `\n**PR:** ${prUrl}` : ''}\n\n_Automatically opened by promote-testing-to-main.yml_`;
 
-            const existing = await github.rest.issues.listForRepo({
+            const existing = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
-              labels: 'area/ci,kind/bug',
+              labels: 'kind/bug',
               state: 'open',
+              per_page: 100,
             });
-            const dup = existing.data.find(i => i.title === title);
+            const dup = existing.find(
+              (issue) =>
+                !issue.pull_request
+                && issue.user?.login === 'github-actions[bot]'
+                && issue.title === title,
+            );
             if (dup) {
               await github.rest.issues.update({
                 owner: context.repo.owner,
@@ -697,7 +723,7 @@ jobs:
                 repo: context.repo.repo,
                 title,
                 body,
-                labels: ['area/ci', 'kind/bug', 'priority/p1'],
+                labels: ['kind/bug', 'priority/important-soon'],
               });
             }
 
@@ -716,13 +742,19 @@ jobs:
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const title = 'ci: testing→main release gate blocked';
             const body = `## Release Gate Blocked\n\n**Run:** ${runUrl}\n**Source SHA:** \`${{ needs.promote.outputs.source_sha }}\`\n**PR:** ${{ needs.promote.outputs.pr_url }}\n\n_Automatically opened by promote-testing-to-main.yml_`;
-            const issues = await github.rest.issues.listForRepo({
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
-              labels: 'area/ci,kind/bug',
+              labels: 'kind/bug',
               state: 'open',
+              per_page: 100,
             });
-            const existing = issues.data.find((issue) => issue.title === title);
+            const existing = issues.find(
+              (issue) =>
+                !issue.pull_request
+                && issue.user?.login === 'github-actions[bot]'
+                && issue.title === title,
+            );
             if (existing) {
               await github.rest.issues.update({
                 owner: context.repo.owner,
@@ -736,7 +768,7 @@ jobs:
                 repo: context.repo.repo,
                 title,
                 body,
-                labels: ['area/ci', 'kind/bug', 'priority/p1'],
+                labels: ['kind/bug', 'priority/important-soon'],
               });
             }
 
@@ -753,13 +785,19 @@ jobs:
         with:
           script: |
             const title = 'ci: testing→main release gate blocked';
-            const issues = await github.rest.issues.listForRepo({
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
-              labels: 'area/ci,kind/bug',
+              labels: 'kind/bug',
               state: 'open',
+              per_page: 100,
             });
-            const existing = issues.data.find((issue) => issue.title === title);
+            const existing = issues.find(
+              (issue) =>
+                !issue.pull_request
+                && issue.user?.login === 'github-actions[bot]'
+                && issue.title === title,
+            );
             if (existing) {
               await github.rest.issues.update({
                 owner: context.repo.owner,

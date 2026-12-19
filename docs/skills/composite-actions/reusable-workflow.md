@@ -16,9 +16,12 @@ The repo provides these reusable workflows:
 | `.github/workflows/reusable-build.yml` | Full Fedora bootc image build pipeline (Path 1) |
 | `.github/workflows/reusable-release.yml` | Image stable-release orchestration and Conventional Commits GitHub Release creation |
 | `.github/workflows/reusable-execute-release.yml` | Stable promotion gate: resolve digest → testsuite e2e → re-verify cosign → promote tag |
+| `.github/workflows/reusable-shared-ci-rerun.yml` | Re-run failed PR checks once a `[shared-ci]` incident ends |
 | `.github/workflows/server-installer-test.yml` | Bluefin Server raw installer → `systemd-sysinstall` → installed target QEMU smoke test |
 
 **Permissions hardening:** default reusable workflows to `permissions: {}` at the workflow level, then grant the minimum required scopes per job. Do not rely on workflow-level `packages: write`/`contents: write` unless every job in the file truly needs that access.
+
+When moving an existing workflow-level grant down to its jobs, copy each job's current effective set exactly: a job-level `permissions:` block replaces the workflow-level block entirely, so a job that already has its own block never saw the workflow-level grant, and a job without one received all of it. The move shifts line numbers, so recompute every `file:line` pin in `.github/zizmor.yml` for the edited files in the same PR (`tests/test_zizmor_baseline_pins.py` fails on a drifted pin), and delete any `excessive-permissions` baseline entry the move resolves rather than leaving an empty `ignore:` (it loads as `None`).
 
 **Token requirements (`# requires:` annotation):** Every reusable workflow annotates its `on: workflow_call` block with `# requires: PAT|App-token|any` to give callers a static contract signal:
 - `# requires: any` — standard `github.token` is sufficient; caller does not need custom tokens or secrets.
@@ -29,6 +32,7 @@ The repo provides these reusable workflows:
 ## Contents
 - [reusable-build.yml — calling from a consuming repo](#reusable-buildyml--calling-from-a-consuming-repo)
 - [`server-installer-test.yml` — exported installer smoke test](#server-installer-testyml--exported-installer-smoke-test)
+- [`reusable-shared-ci-rerun.yml` — re-run failed PR checks after an incident](#reusable-shared-ci-rerunyml--re-run-failed-pr-checks-after-an-incident)
 - [How action refs work inside the reusable workflow](#how-action-refs-work-inside-the-reusable-workflow)
 - [Tag generation and manifest scope](#tag-generation-and-manifest-scope)
 - [Digest output shape](#digest-output-shape-multi-arch-safe)
@@ -87,6 +91,66 @@ GitHub-hosted Ubuntu runners create `/dev/kvm` before workflow udev rules are in
 Set `XDG_CACHE_HOME` to a non-hidden workspace directory before invoking the caller recipe. `upload-artifact` does not reliably expand `~` in path globs, and its hidden-file filtering can silently discard `~/.cache` evidence.
 
 Upload only `serial.log` from the retained work directory. The directory also contains multi-gigabyte raw disk images; uploading the directory wastes storage and can consume the job timeout while reporting a failure.
+
+---
+
+## `reusable-shared-ci-rerun.yml` — re-run failed PR checks after an incident
+
+When an outside service breaks CI (Sigstore's Rekor, a registry, a mirror), the hive files a
+`[shared-ci]` incident in the affected repository. The hive's own sweep can re-run the failed PR
+jobs for some repositories, but not for the projectbluefin ones: that needs Actions write on its
+App, which was refused by owner decision. A workflow's own `github.token` can re-run jobs in its
+own repository, so this workflow replaces the App requirement.
+
+Call it hourly from each consumer. It takes no inputs and needs only `github.token`:
+
+```yaml
+name: Re-run CI after a shared outage
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  rerun:
+    permissions:
+      actions: write
+      checks: read
+      issues: read
+      pull-requests: write
+      contents: read
+    uses: projectbluefin/actions/.github/workflows/reusable-shared-ci-rerun.yml@v1
+```
+
+How it decides:
+
+- Incidents are open issues authored by `hivecommons-hive[bot]` whose title starts with
+  `[shared-ci]`; a matching issue from any other author is ignored.
+- The affected check is the incident body's `- Check:` bullet, with backticks stripped and any
+  trailing note (`red on main, ...`) dropped. Older incidents without that bullet fall back to
+  the first bullet of their `## Affected checks` section.
+- An incident is over only when the newest completed run of that check on the default branch
+  started after the issue opened and concluded `success`. Runs are read from every
+  default-branch commit since the issue opened (up to the newest 100) and from the commit that
+  was the tip when it opened (where a re-run of the red job recovers), not just the current
+  tip, and the outage is taken to have ended at the first success of the trailing run of
+  successes; later passes on the default branch do not move that point.
+- A PR qualifies only when the newest check run on its head SHA concluded `failure` and its
+  `completed_at` is later than the incident's `created_at` and its `started_at` is earlier than
+  the `started_at` of that first recovering default-branch success. A failure from
+  before the incident belongs to an older one; a failure that started after the outage ended is
+  an ordinary failure and is left alone, even while the incident issue stays open; a pass needs
+  nothing.
+- The run to re-run comes from the check run's `details_url`. A check name that does not map to
+  a single Actions run there is skipped with a warning, never guessed at.
+
+It leaves one comment per PR per incident, starting with
+`<!-- hive-shared-ci-rerun-<n> -->`. The hive's sweep writes the same marker, so both sides stop
+at the same PR. It never closes the incident and never comments on it; that stays with people and
+the hive. It does not check out any pull request and changes no code, branch or label.
+
+The inline shell is covered by `tests/test_shared_ci_rerun.py`, which extracts the `run:` block
+and drives it with a stand-in `gh` on `PATH`.
 
 ---
 
@@ -197,7 +261,7 @@ must:
 An absent status is a neutral waiting state: digest and signature checks still
 run, the PR receives `release/pending`, but the workflow stays green and does
 not enqueue. An explicit producer failure, digest failure, or signature failure
-fails closed, marks `release/blocked`, and opens or updates a `priority/p1`
+fails closed, marks `release/blocked`, and opens or updates a `priority/important-soon`
 issue. A later passing gate closes that issue. Because status is attached to an
 immutable commit, it remains valid for that commit and needs no age-based
 revalidation.
@@ -256,6 +320,30 @@ jobs:
 ```
 
 This mode finds the latest successful build run for the requested stream, downloads the uploaded SBOM artifact, resolves the current image digest, and calls `bootc-build/create-release` to publish the GitHub Release. The reusable workflow owns the `production` environment gate and grants only `contents: write` plus `actions: read` to the image release job. Both image modes canonicalize the `image` input (strip a `docker://` prefix, lowercase) before any `skopeo` or Syft call, because OCI repository names must be lowercase and `github.repository_owner` preserves an owner's display case.
+
+**Bind the Git tag and notes to the promoted commit.** For either image mode,
+pass `target_sha` from the promotion's locked source SHA, not the caller's
+`github.sha` or the latest build run. `checkout_ref` controls only the local
+checkout. [Generated notes](https://docs.github.com/en/rest/releases/releases#generate-release-notes-content-for-a-release)
+and [`gh release create`](https://cli.github.com/manual/gh_release_create) need
+separate targets. Both ignore the target for an existing tag, so a conflicting
+same-day tag fails rather than moving it. Use the workflow's `release_tag`
+output for subsequent edits, not the newest release in the repository.
+Omitting `target_sha` preserves the previous behavior. This does not select an SBOM.
+
+**Bind the SBOM to the released image with `sbom_digest_binding`.** By default the newest successful build run and the image digest are resolved independently, so a build that finishes between promotion and release can publish its package inventory on an older image's release, and a failed artifact download becomes an empty SPDX placeholder. Set `sbom_digest_binding: true` to make the selection follow the image:
+
+```yaml
+    with:
+      stream_name: stable
+      build_workflow: build-image.yml
+      build_branch: main
+      sbom_artifact: sbom-finpilot
+      sbom_digest_binding: true
+      # ... other inputs
+```
+
+With binding on, the workflow resolves `<image>:<stream_name>` with `skopeo inspect`, lists up to 100 successful `<build_workflow>` runs on `<build_branch>`, and downloads each run's `<sbom_artifact>` until one contains an `image-digest` file whose content equals that digest. The matched digest is used for the release instructions. If the digest cannot be resolved, or no retained artifact carries it, the job fails before the release is created instead of publishing a placeholder, and the SBOM artifact download is no longer `continue-on-error`. The build workflow must write the pushed digest to `image-digest` at the artifact root and upload it inside the SBOM artifact (finpilot's `sbom` step does this); the separate `image-digest-*` artifacts uploaded by `reusable-build.yml` do not satisfy this contract. Leave the default (`false`) when the artifact has no `image-digest` file: binding on with no match fails the release.
 
 Image release notes also embed the latest testsuite desktop screenshot at:
 `https://projectbluefin.github.io/testsuite/screenshots/<slug>-smoke-latest.png`
@@ -449,6 +537,7 @@ Do not use this skill to:
 - Passing bare unvalidated JSON strings into matrix dimensions without decoding.
 - Resolving image digests multiple times across gates instead of carrying a single resolved digest.
 - Mismatched `projectbluefin/testsuite` e2e pins between the release gate and consuming repos.
+- `secrets: inherit` on a call to a first-party reusable workflow that signs releases: the finding is accepted by design, so it must be baselined in `.github/zizmor.yml` on the exact `uses:` line zizmor reports. A stale baseline line number is what breaks the audit check on unrelated PRs (#767); never delete the inheritance, that drops the signing/App credentials the release gate verifies with.
 
 ## Verification
 
@@ -457,3 +546,4 @@ Do not use this skill to:
 - [ ] Internal composite action invocations use `$/bootc-build/...` self-repo syntax.
 - [ ] Output digests are verified immutable SHA-256 strings (`sha256:...`).
 - [ ] Actionlint and consumer contract checks pass without errors.
+- [ ] Any `secrets: inherit` on a first-party reusable-workflow call is baselined in `.github/zizmor.yml` on the reported `uses:` line, and `test_zizmor_baseline_pins.py` passes.

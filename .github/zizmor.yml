@@ -30,33 +30,26 @@ rules:
       # TEMPORARY: github.actor / inputs.* expanded inside run:. Values are
       # not attacker-controlled today. Each site is a mechanical move into
       # env:; drop the entry when that lands.
-      - reusable-release.yml:418
-      - reusable-vulnerability-scan.yml:80
-      - reusable-vulnerability-scan.yml:88
-      - reusable-vulnerability-scan.yml:94
-      - reusable-vulnerability-scan.yml:137
-
-  excessive-permissions:
-    ignore:
-      # TEMPORARY: workflow-level packages: write also reaches the echo-only
-      # report job. The migration-test job already declares it at job level;
-      # drop the entry once the workflow-level block is deleted.
-      - migration-test.yml:95
+      - reusable-vulnerability-scan.yml:81
+      - reusable-vulnerability-scan.yml:89
+      - reusable-vulnerability-scan.yml:95
 
   github-app:
     ignore:
       # App tokens minted with owner: scope and no repositories: list. The
       # callers need cross-repository access to consumer repos by design
-      # (factory drift reads consumer workflows; cadence and automerge act on
-      # the calling consumer repo).
-      - factory-drift.yml:31
+      # (cadence and automerge act on the calling consumer repo).
       - reusable-pkg-cadence.yml:89
       - reusable-pkg-cadence.yml:93
-      - reusable-renovate-automerge.yml:103
+      - reusable-renovate-automerge.yml:104
 
   secrets-inherit:
     ignore:
       # Calls a first-party reusable workflow in this repository, which
       # needs the signing/App credentials of the caller; an explicit secret
-      # list is a follow-up, not a regression.
-      - reusable-promote-squash.yml:542
+      # list is a follow-up, not a regression. zizmor reports this finding on
+      # the uses: line, so the pin must sit on line 544 (the uses:), not on a
+      # permissions entry above it; a stale line number is what broke the
+      # audit check on unrelated PRs (#767). Never remove secrets: inherit
+      # here: that drops the credentials the release gate signs with.
+      - reusable-promote-squash.yml:544

@@ -68,10 +68,14 @@ per cached `InRelease` (verified, or which file failed), and on a fallback a
 Misses stage only regular `.deb` and list files, excluding locks and working directories,
 then chown the staging folder to the runner user. Never cache the root-owned apt
 directories directly: unreadable lock/partial files make cache saves fail. Also
-preserve downloaded packages with `Binary::apt::APT::Keep-Downloaded-Packages=true`;
-`apt` otherwise deletes them.
+preserve downloaded packages with `-o APT::Keep-Downloaded-Packages=true`;
+`apt` otherwise deletes them. The `Binary::apt::` form does not work on the
+command line: apt folds that subtree in before it parses `-o`, so the option
+is never read, the saved cache lacks the packages, and every hit fell back
+online.
 
-Native keys start with `apt-pkgs-`; Podman keys start with `apt-resolute-podman-`.
+Native keys start with `apt-pkgs-v2-`; Podman keys start with `apt-resolute-podman-v2-`.
+`v2` retires the entries saved before the packages were kept.
 Both include `ImageOS`, architecture, `ImageVersion`, the hash of the sorted
 native package list, and the ISO week. Image version isolation matters because
 preinstalled dependency versions change between runner images. The native list
@@ -172,11 +176,11 @@ The `compression-format` input controls `--compression-format` on `podman push`.
 
 For chunkah-based images that need to migrate existing registry layers from `gzip` to `zstd:chunked` (for example bluefin-lts), expose a `force-compression` input and conditionally append `--force-compression` inside the push loop via an env-backed shell flag.
 
-Capture the pushed digest with `skopeo inspect --no-tags ... | jq -r '.Digest'` after the push instead of doing a second `podman push --digestfile` upload.
+Capture the pushed digest with `--digestfile` on the single `sudo buildah push`, then `chown` the root-written file to the runner user. Never read it back from the mutable tag: a stale registry read returns the previous image's digest, which then gets signed.
 
 Before the user-space registry login, restore ownership of `/run/user/$(id -u)/containers` if it exists. Earlier `sudo podman login` calls in consuming workflows can leave root-owned auth files there and break the later unprivileged login. Keep this as an opt-out input (`fix-auth-permissions`, default `true`) so callers can disable it when unnecessary.
 
-Alias tags are applied server-side via `skopeo copy` (no re-upload).
+Alias tags are applied server-side via `skopeo copy` from `@<digest>` (no re-upload).
 
 Retry logic: outer `while` loop up to `max-attempts` (default 3), with `retry-wait-seconds` (default 15s) between attempts. The inner `podman push` also carries `--retry 5 --retry-delay 30s`.
 
@@ -243,7 +247,7 @@ rather than with podman/bootc policy.
 
 **Cosign verify scoping:** After the keyless image sign step, `cosign verify` runs immediately with `--certificate-identity-regexp` sourced from the `certificate-identity-regexp` input (default: `projectbluefin/(bluefin|dakota|common|aurora|actions)`). This is scoped to specific repos rather than the entire org to prevent a compromised org repo from passing verification. Callers outside the org must override the input with their own prefix.
 
-**Retry policy:** All four `cosign sign` invocations (image keyless, image key-based, SBOM keyless, SBOM key-based) are wrapped with `nick-fields/retry` — 3 attempts, 30s wait between attempts, 5 min timeout per attempt. This reduces unsigned-image publishes from transient Rekor/TUF connectivity failures.
+**Retry policy:** All four `cosign sign` invocations (image keyless, image key-based, SBOM keyless, SBOM key-based) use `nick-fields/retry` — up to 6 attempts, 60s apart, with a 5 min timeout per attempt. GitHub provenance and SBOM attestations run up to 3 times, waiting 60s and then 120s between attempts. The final failure remains fatal. In composite actions, inspect each step's `outcome` (before `continue-on-error` is applied) to decide whether to retry.
 
 **Known workaround:** `sudo chown -R "$(id -u):$(id -g)" "${HOME}/.sigstore"` is needed before cosign operations — the sigstore cache directory sometimes has wrong ownership on GitHub-hosted runners.
 
@@ -299,7 +303,7 @@ for xattr injection). Full centralization is deferred — the xattr/overlay arch
 incompatible with the composite action's current interface. See projectbluefin/dakota#231.
 
 Key design decisions:
-- `CHUNKAH_VERSION`, `CHUNKAH_SHA`, and `bootc-build/chunka/Containerfile.splitter` are all version-pinned. **Bump all three together** when upgrading — see `docs/skills/supply-chain.md` for the step-by-step procedure.
+- `CHUNKAH_VERSION`, `CHUNKAH_SHA256`, `CHUNKAH_SHA`, and `bootc-build/chunka/Containerfile.splitter` are all version-pinned. **Bump all four together** when upgrading. `CHUNKAH_SHA256` is the checksum of the vendored `Containerfile.splitter`: a reviewer sets it by hand from independently reviewed upstream provenance, it is never computed in CI, and the vendor job fails until it matches. See `docs/skills/supply-chain.md` for the step-by-step procedure.
 - `Containerfile.splitter` is vendored at `bootc-build/chunka/Containerfile.splitter` and referenced by local path (`${{ github.action_path }}/Containerfile.splitter`). It is **never fetched from the network at build time** — fetching from a mutable release URL is a supply-chain attack vector.
 - Existing OCI labels (`containers.bootc=1`, etc.) are passed to chunkah as a JSON file rather than on argv, to avoid E2BIG on large base images. The file is created with `sudo mktemp` in `/var/tmp` so root owns it — see the workarounds table below and `docs/skills/composite-actions.md` → Known workarounds.
 - Mandatory cleanup flags (`--prune /sysroot/ --label ostree.commit- --label ostree.final-diffid-`) strip stale OSTree annotations and are hardcoded — they are correctness requirements, not tuning knobs.
@@ -361,6 +365,21 @@ Contract-frozen in `docs/consumer-contract.yml`; shell logic covered by
 ## `ghcr-cleanup`
 
 Thin wrapper around `dataaxiom/ghcr-cleanup-action`. Deletes untagged/old images older than `older-than` (default: 90 days), keeping at least `keep-n-tagged` and `keep-n-untagged` (both default: 7).
+
+| Input | Default | Description |
+|---|---|---|
+| `packages` | — (required) | Comma-separated GHCR package names. |
+| `older-than` | `90 days` | Age threshold for deletion. |
+| `keep-n-tagged` | `7` | Newest tagged images to keep. |
+| `keep-n-untagged` | `7` | Newest untagged images to keep. |
+| `exclude-tags` | `""` | Tags never deleted. Comma-separated wildcards, or one regular expression when `use-regex` is `true`. Excluding a tag protects its whole image: platform children, signatures and attestations are kept with it. |
+| `use-regex` | `false` | Read `exclude-tags` as one regular expression instead of comma-separated wildcards. |
+| `dry-run` | `false` | Log every deletion without performing it. |
+| `github-token` | — (required) | Token with `packages: write`; deleting also needs the workflow's repository to hold the package Admin role. |
+
+**Preview before the first live run.** Set `dry-run: true`. The action's log lists every version it would delete (`deleting package id … tag: …`), grouped per package, and its job summary has the per-package counts. Review that list before granting the package permission that deletion needs.
+
+**Keep release tags.** `exclude-tags` must cover everything a promote or rollback can point at: the floating channel tags (`latest`, `stable`, `stable-daily`, `gts`, `lts`, `testing`, `beta`), their dated release builds (`<stream>-<fedora>.<YYYYMMDD>`, `<stream>-<YYYYMMDD>`), the bare dated build, the Fedora-version aliases (`<fedora>`, `<fedora>-<version>`), and the full 40-character commit-SHA tags Dakota promotes and rolls back by (`source_tag` in `execute-release.yml`, the `skopeo inspect` target in `rollback-stable.yml`). `.github/workflows/ghcr-cleanup.yml` keeps the single regex for the org's packages. `safe-regex2` rejects nested quantifiers, so leave every group unquantified — write flat alternatives instead of an optional group around `+` or `{n}`.
 
 ---
 
@@ -487,11 +506,12 @@ Inputs:
 | `severity-threshold` | `CRITICAL` | Report vulnerabilities at this severity and above |
 | `exit-code` | `0` | Deprecated compatibility input; the action always exits `0` |
 | `ignore-unfixed` | `true` | Skip vulns with no available fix |
+| `ignore-file` | `""` | Optional workspace-relative Trivy ignore file; every entry must carry an expiry so it lapses unless re-reviewed (`CVE-ID exp:YYYY-MM-DD` in `.trivyignore`, `expired_at: YYYY-MM-DD` in `.trivyignore.yaml`). An entry without a valid expiry, or a missing file, fails the scan |
 | `create-issue` | `false` | When `true`, file a GitHub issue if CRITICAL CVEs are detected |
 | `github-token` | required | Token for SARIF upload and fallback issue creation |
 | `gh-token` | `""` | Optional token override for `gh issue create` |
 
-In `reusable-build.yml`, `scan-image` stays report-only on every event, and `create-issue` is enabled only for non-PR runs in `projectbluefin/*` repos. The auto-issue step deduplicates per CVE ID by searching open issues before filing and only applies `priority/p0`, `area/security`, and `kind/bug` labels when those labels already exist in the caller repo. This preserves the org-wide prohibition on automated writes to `ublue-os/*` while still auto-filing actionable CVE issues for Bluefin-managed images. The `scan-severity-threshold` workflow input lets callers override the reporting threshold (default: `CRITICAL`).
+In `reusable-build.yml`, `scan-image` stays report-only on every event, and `create-issue` is enabled only for non-PR runs in `projectbluefin/*` repos. The auto-issue step deduplicates per CVE ID by searching open issues before filing and only applies `priority/critical-urgent`, `area/security`, and `kind/bug` labels when those labels already exist in the caller repo. This preserves the org-wide prohibition on automated writes to `ublue-os/*` while still auto-filing actionable CVE issues for Bluefin-managed images. The `scan-severity-threshold` workflow input lets callers override the reporting threshold (default: `CRITICAL`), and `scan-ignore-file` passes a reviewed ignore file from the caller repo (default: none).
 
 **Permissions required:** the calling job needs `security-events: write` for SARIF upload. If `create-issue: true`, it also needs `issues: write`. Both are already set on the `build_container` job in `reusable-build.yml`.
 
@@ -556,6 +576,7 @@ calling workflow
 |---|---|---|---|
 | `sbom-path` | ✅ | — | Path to current SPDX-JSON SBOM on disk |
 | `tag` | ✅ | — | Release tag to create |
+| `target-sha` | | `""` | Full commit SHA for generated notes and Git tag creation. A conflicting existing tag fails the action. |
 | `title` | ✅ | — | Release title |
 | `image` | ✅ | — | Full image ref (no tag), e.g. `ghcr.io/projectbluefin/bluefin` |
 | `digest` | ✅ | — | Image digest (`sha256:...`) for verification instructions |

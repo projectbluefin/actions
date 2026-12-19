@@ -244,7 +244,8 @@ teardown() {
   [[ "${output}" == *"native-diff=false"* ]]
   grep -q '^driver = "overlay"$' "${MOCK_STORAGE_CONF}"
   grep -q '^mountopt = "nodev"$' "${MOCK_STORAGE_CONF}"
-  ! grep -q 'mount_program\|fsync=0' "${MOCK_STORAGE_CONF}"
+  run grep -q 'mount_program\|fsync=0' "${MOCK_STORAGE_CONF}"
+  [ "${status}" -eq 1 ]
   grep -q '^env -u XDG_RUNTIME_DIR podman system reset --force$' "${CALL_LOG}"
   grep -q '^rm -f /var/lib/containers/storage/overlay/.has-mount-program$' "${CALL_LOG}"
 }
@@ -257,7 +258,8 @@ teardown() {
 
   [ "${status}" -eq 0 ]
   # Every rootful podman call must go through the env scrub.
-  ! grep -qE '^podman ' "${CALL_LOG}"
+  run grep -qE '^podman ' "${CALL_LOG}"
+  [ "${status}" -eq 1 ]
   grep -q '^env -u XDG_RUNTIME_DIR podman info --format json$' "${CALL_LOG}"
   grep -q "^find ${XDG_RUNTIME_DIR} -mindepth 1 -maxdepth 1 -user root -exec rm -rf {} +$" "${CALL_LOG}"
 }

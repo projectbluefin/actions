@@ -162,6 +162,22 @@ def test_completed_confirmation_does_not_renotify_reporter(record, facts, catalo
     assert result["notification_action"] is None
 
 
+def test_expired_reply_window_asks_a_maintainer_to_close(record, facts, catalog, context, evidence):
+    context.update(
+        stage="needs-verification",
+        delivery_evidence=evidence,
+        verification_timed_out=True,
+        verification_deadline="2026-10-16",
+    )
+    result = status_report(record, facts, catalog, context)
+    assert not result["notify_reporter"]
+    assert result["notification_action"] is None
+    assert "reply window closed on 2026-10-16" in result["comment"]
+    assert "Close this report with a stated reason" in result["comment"]
+    # The reporter can still answer late, so the test steps stay available.
+    assert evidence["verify"] in result["comment"]
+
+
 @pytest.mark.parametrize("stage,delivery", [
     ("triage/accepted", {"image": "test"}),
     ("needs-verification", None),
@@ -225,3 +241,41 @@ def test_answered_question_cannot_request_reporter_again(record, facts, catalog,
     context["stage"] = "triage/needs-information"
     facts["comments"] = [request_comment(), request_comment(11, created_at="2026-10-01T00:01:00Z", user={"type": "User", "login": "reporter"}, body="Here are the details")]
     assert not status_report(record, facts, catalog, context)["notify_reporter"]
+
+
+def test_verify_after_ship_status_omits_prow_triage_and_kind_prompts(record, facts, catalog, context):
+    catalog["mode"] = "verify-after-ship"
+    record["labels"] = ["triage/accepted", "awaiting-release"]
+    context.update(stage="awaiting-release", approved=False, kind=set())
+    result = status_report(record, facts, catalog, context)
+    assert not result["notify_reporter"]
+    assert "Fixed, waiting for image release" in result["comment"]
+    assert "Acceptance is out of date" not in result["comment"]
+    assert "Add exactly one `kind/*` label" not in result["comment"]
+
+
+def test_verify_after_ship_rejected_verification_renders_maintainer_followup(record, facts, catalog, context):
+    catalog["mode"] = "verify-after-ship"
+    record["labels"] = ["triage/accepted", "kind/bug"]
+    context.update(stage=None, verification_rejected=True)
+    result = status_report(record, facts, catalog, context)
+    assert not result["notify_reporter"]
+    assert result["notification_action"] is None
+    assert "Reporter reported the fix is still broken" in result["comment"]
+    assert "awaiting-release" in result["comment"]
+    assert "Removing `needs-triage`" not in result["comment"]
+
+
+@pytest.mark.parametrize("stage", ["needs-triage", "triage/needs-information", "triage/accepted"])
+def test_verify_after_ship_status_rejects_prow_owned_stages(record, facts, catalog, context, stage):
+    catalog["mode"] = "verify-after-ship"
+    context["stage"] = stage
+    with pytest.raises(ValueError, match="Unsupported issue stage"):
+        status_report(record, facts, catalog, context)
+
+
+def test_verify_after_ship_rejected_cannot_also_claim_closure(record, facts, catalog, context, evidence):
+    catalog["mode"] = "verify-after-ship"
+    context.update(stage=None, verification_rejected=True, close=True, delivery_evidence=evidence)
+    with pytest.raises(ValueError, match="Confirmed closure requires"):
+        status_report(record, facts, catalog, context)

@@ -60,7 +60,7 @@ consumed by every image repo.
 
 ## The Rules
 
-`scripts/check-pinned-fetches.sh` reports five shapes. Each finding carries a
+`scripts/check-pinned-fetches.sh` reports six shapes. Each finding carries a
 severity; the gate fails on any non-allowlisted finding in `fail` mode.
 
 | Rule | Severity | Flags |
@@ -70,6 +70,7 @@ severity; the gate fails on any non-allowlisted finding in `fail` mode.
 | `unpinned-clone` | medium | `git clone` with no immutable commit SHA (`--branch <40-hex>`) |
 | `unpinned-image` | medium | a `FROM` image referenced by tag with no `@sha256:` digest |
 | `unpinned-ostree` | high | `bootc switch`/`ostree rebase` to a tag with no container signature policy (`--sigpolicy` / `--enforce-policy-path`) |
+| `self-checksum` | high | a file with a `curl`/`wget -o` download whose only checksum is calculated from the download (`$(sha256sum file)`), with no `sha256sum -c`, `cosign verify` or `gpg --verify` anywhere in the file; compare against a separately reviewed value instead |
 
 The gate is a **grep scan, not a parser**: it looks for a mutable reference and
 the absence of a marker *on the same line*. The one concession to shell layout
@@ -141,11 +142,13 @@ jobs:
     with:
       mode: fail            # warn for the baseline cycle, then fail
       allowlist: .github/pinned-fetches-allowlist.txt
-      actions_ref: v1       # where the gate script is fetched from (default)
+      # actions_ref: <sha>  # omit: empty uses the commit this reusable is
+      #                    pinned to (job.workflow_sha) — the whole point of #731
 ```
 
 The reusable does two checkouts: the code under scan (the consumer's own repo),
-then `projectbluefin/actions` at `actions_ref` (default `v1`) to take
+then `projectbluefin/actions` at `actions_ref` (default: the commit the caller
+pinned this reusable to, `job.workflow_sha`) to take
 `scripts/check-pinned-fetches.sh`. Keeping the gate in one shared place means
 fixing a rule here fixes it for every consumer, instead of one copy per repo.
 
@@ -154,9 +157,7 @@ fixing a rule here fixes it for every consumer, instead of one copy per repo.
 `projectbluefin/actions` **cannot** call its own reusable with `uses:` — the
 `check-self-repository-references.py` gate rejects implementation-time
 self-references so a repo never depends on a not-yet-released `@v1` of itself.
-So, exactly as `factory-drift.yml` runs the canonical
-`scripts/validate_thin_caller.py` directly instead of via
-`reusable-thin-caller-gate.yml`, this repo runs the gate directly in
+So this repo runs the gate directly in
 `.github/workflows/pinned-fetches.yml`:
 
 ```yaml
