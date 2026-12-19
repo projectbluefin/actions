@@ -30,9 +30,6 @@ rules:
       # TEMPORARY: github.actor / inputs.* expanded inside run:. Values are
       # not attacker-controlled today. Each site is a mechanical move into
       # env:; drop the entry when that lands.
-      - reusable-execute-release.yml:142
-      - reusable-execute-release.yml:213
-      - reusable-release-gate.yml:114
       - reusable-release.yml:418
       - reusable-vulnerability-scan.yml:80
       - reusable-vulnerability-scan.yml:88

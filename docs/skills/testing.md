@@ -74,6 +74,12 @@ bats tests/bats/
 
 ## Running tests locally
 
+After editing a workflow with line-specific `.github/zizmor.yml` exceptions,
+run `pytest tests/test_zizmor_baseline_pins.py` and the offline audit from
+`.github/workflows/actionlint.yml`. When a shell step switches from inline
+actor interpolation to `"$GITHUB_ACTOR"`, remove its obsolete exception
+rather than moving the pin to another line.
+
 ```bash
 cd ~/src/actions
 python -m pytest tests/ -v --tb=short \
