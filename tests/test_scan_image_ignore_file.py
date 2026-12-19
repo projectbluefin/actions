@@ -91,9 +91,54 @@ def test_expiry_check_runs_before_trivy_when_ignore_file_set():
     ]
     assert check_idx < min(trivy_idx)
     step = steps[check_idx]
-    assert step["if"] == "inputs.ignore-file != ''"
+    # No `if:` — the step must also run when ignore-file is empty, because
+    # Trivy then reads ./.trivyignore by default (projectbluefin/actions#828).
+    assert "if" not in step
     assert "continue-on-error" not in step
     assert step["env"]["IGNORE_FILE"] == "${{ inputs.ignore-file }}"
+
+
+# ── the step's own shell script, run for real ───────────────────────────────
+# With ignore-file empty, trivy-action sets no TRIVY_IGNOREFILE and Trivy uses
+# its default ./.trivyignore in the working directory, so that file must get
+# the same expiry check (projectbluefin/actions#828).
+
+
+def _run_expiry_step(cwd, ignore_file=""):
+    action = yaml.safe_load(ACTION.read_text())
+    step = next(
+        s for s in action["runs"]["steps"] if "check_ignore_expiry.py" in str(s.get("run", ""))
+    )
+    env = {"PATH": "/usr/bin:/bin", "ACTION_PATH": str(ACTION.parent), "IGNORE_FILE": ignore_file}
+    return subprocess.run(
+        ["bash", "-c", step["run"]], cwd=cwd, env=env, capture_output=True, text=True
+    )
+
+
+def test_step_passes_with_no_input_and_no_default_file(tmp_path):
+    result = _run_expiry_step(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_step_checks_default_trivyignore_when_input_empty(tmp_path):
+    _write(tmp_path, ".trivyignore", "CVE-2024-0001\n")
+    result = _run_expiry_step(tmp_path)
+    assert result.returncode != 0
+    assert "CVE-2024-0001" in result.stdout + result.stderr
+
+
+def test_step_accepts_dated_default_trivyignore(tmp_path):
+    _write(tmp_path, ".trivyignore", "# reviewed\nCVE-2024-0001 exp:2027-01-31\n")
+    result = _run_expiry_step(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_step_checks_the_input_not_the_default_when_input_set(tmp_path):
+    # An explicit ignore-file replaces Trivy's default, so only it is checked.
+    _write(tmp_path, ".trivyignore", "CVE-2024-0001\n")
+    _write(tmp_path, "reviewed.trivyignore", "CVE-2024-0002 exp:2027-01-31\n")
+    result = _run_expiry_step(tmp_path, "reviewed.trivyignore")
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_plain_entries_with_expiry_pass(tmp_path):
