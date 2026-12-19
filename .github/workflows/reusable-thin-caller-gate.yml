@@ -6,8 +6,8 @@ name: reusable-thin-caller-gate
 # gate added for #411 runs vacuously there. Consumer repos call this reusable
 # as a job in their own PR checks so a caller workflow that delegates to
 # projectbluefin/actions and grows past the 50-line threshold fails *before*
-# it reaches that repo's main, instead of only being caught by the weekly
-# factory-drift backstop.
+# it reaches that repo's main. There is no post-merge backstop: repos that
+# have not opted in are not checked.
 #
 # Single source of truth: the validator source is an explicit input
 # (actions_repository/actions_ref), defaulting to projectbluefin/actions at the
