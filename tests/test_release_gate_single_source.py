@@ -12,6 +12,7 @@ The workflow and the scripts differ in exactly one respect: the workflow reads
 substitution is declared once, in NORMALISATIONS, and applied before comparison
 so every *other* difference fails the build.
 """
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,45 @@ def _gate_steps():
         for step in workflow["jobs"]["gate"]["steps"]
         if isinstance(step, dict) and "id" in step
     }
+
+
+@pytest.mark.parametrize(
+    "workflow, job",
+    [
+        ("reusable-release-gate.yml", "gate"),
+        ("reusable-execute-release.yml", "execute"),
+    ],
+)
+def test_private_registry_login_before_cosign(workflow, job):
+    """Each verification runner needs Docker credentials as well as Skopeo's."""
+    steps = yaml.safe_load((WORKFLOW.parent / workflow).read_text())["jobs"][job]["steps"]
+    verify = next(
+        i for i, step in enumerate(steps) if "cosign verify " in step.get("run", "")
+    )
+    login = next(
+        step for step in steps[:verify] if "skopeo login " in step.get("run", "")
+    )
+    assert login["env"]["GH_TOKEN"] == "${{ github.token }}"
+    stubs = """
+        record() { read -r token; echo "$* $token"; }
+        skopeo() { record skopeo "$@"; }
+        docker() { record docker "$@"; }
+    """
+    result = subprocess.run(
+        ["bash", "-c", stubs + login["run"]],
+        env={
+            "GITHUB_ACTOR": "test-user",
+            "GH_TOKEN": "test-token",
+            "REGISTRY": "ghcr.io/example",
+            "REGISTRY_HOST": "ghcr.io/example",
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    for client in ("skopeo", "docker"):
+        expected = f"{client} login ghcr.io --username test-user --password-stdin test-token"
+        assert expected in result.stdout.splitlines()
 
 
 def _script_body(path: Path) -> str:
