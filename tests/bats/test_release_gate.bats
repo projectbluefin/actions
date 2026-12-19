@@ -79,6 +79,7 @@ SKOPEO
   make_skopeo_mock fail
   run bash "$RESOLVE_SCRIPT"
   [ "$status" -eq 0 ]
+  [[ "$output" == *"ghcr.io/projectbluefin/bluefin:testing"*"error: manifest unknown"* ]]
   grep -q "^ok=false" "$GITHUB_OUTPUT"
   grep -q "Failed to resolve" "$GITHUB_OUTPUT"
 }
@@ -176,6 +177,7 @@ COSIGN
   touch "$GITHUB_OUTPUT"
   run bash "$VERIFY_SCRIPT"
   [ "$status" -eq 0 ]
+  [[ "$output" == *"ghcr.io/projectbluefin/bluefin@sha256:abc"*"error: no matching signatures"* ]]
   grep -q "^ok=false" "$GITHUB_OUTPUT"
 }
 
