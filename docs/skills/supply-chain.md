@@ -286,6 +286,24 @@ Callers outside the `projectbluefin` org must override this input with their own
 
 ---
 
+## Pattern: authenticate both Skopeo and Docker before `cosign verify`
+
+`skopeo login` writes credentials to the containers/image auth file (`auth.json`), whereas `cosign`
+reads Docker's `~/.docker/config.json`. On a public registry `cosign verify` succeeds anonymously,
+which hides a missing Docker login until a caller uses a private registry package and fails with
+`UNAUTHORIZED`.
+
+Whenever a job authenticates to a registry before running `cosign verify`:
+
+- Run both `skopeo login` and `docker login` against the normalized registry host using the existing
+  job token over `--password-stdin` and `"$GITHUB_ACTOR"` (avoid inline `${{ github.actor }}`
+  interpolation in `run:` blocks so zizmor's `template-injection` rule stays clean).
+- Keep stderr visible on `skopeo inspect` and `cosign verify` (do not redirect `2>/dev/null` or
+  `2>&1` to `/dev/null`) so registry authentication errors remain distinguishable from missing or
+  invalid signatures in workflow logs.
+
+---
+
 ## Pattern: gate the job on the image signature, not the whole composite
 
 `reusable-build.yml` pushes the image before signing it, and wraps `sign-and-publish` in

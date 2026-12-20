@@ -101,7 +101,7 @@ jobs:
       ready: ${{ steps.aggregate.outputs.ready }}
       digests: ${{ steps.resolve.outputs.digests }}
     steps:
-      - name: Authenticate to GHCR for skopeo reads
+      - name: Authenticate to GHCR for skopeo and cosign reads
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,7 +111,10 @@ jobs:
           registry_host="${REGISTRY_HOST:-}"
           registry_host="${registry_host#docker://}"
           registry_host="${registry_host%%/*}"
-          echo "$GH_TOKEN" | skopeo login "$registry_host" --username "${{ github.actor }}" --password-stdin
+          echo "$GH_TOKEN" | skopeo login "$registry_host" --username "$GITHUB_ACTOR" --password-stdin
+          # cosign reads Docker's config, not skopeo's auth.json; without this it
+          # verifies a private package anonymously and fails with UNAUTHORIZED.
+          echo "$GH_TOKEN" | docker login "$registry_host" --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Resolve digests
         id: resolve
@@ -133,7 +136,8 @@ jobs:
             count=$((count + 1))
             ref="${REGISTRY}/${image}:${TARGET_TAG}"
 
-            if digest=$(skopeo inspect --format '{{.Digest}}' "docker://${ref}" 2>/dev/null); then
+            echo "Resolving ${ref}"
+            if digest=$(skopeo inspect --format '{{.Digest}}' "docker://${ref}"); then
               digests=$(jq -c --arg image "$image" --arg digest "$digest" '. + {($image): $digest}' <<<"$digests")
               rows+="${image}|${digest}"$'\n'
             else
@@ -200,10 +204,11 @@ jobs:
             fi
 
             ref="${REGISTRY}/${image}@${digest}"
+            echo "Verifying ${ref}"
             if cosign verify \
               --certificate-identity-regexp "$IDENTITY_REGEXP" \
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-              "$ref" >/dev/null 2>&1; then
+              "$ref" >/dev/null; then
               results=$(jq -c --arg image "$image" '. + {($image): "passed"}' <<<"$results")
               rows+="${image}|passed|signature verified"$'\n'
             else

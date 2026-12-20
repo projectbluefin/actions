@@ -139,7 +139,7 @@ jobs:
           set -euo pipefail
           registry_host="${REGISTRY#docker://}"
           registry_host="${registry_host%%/*}"
-          echo "$GH_TOKEN" | skopeo login "$registry_host" --username "${{ github.actor }}" --password-stdin
+          echo "$GH_TOKEN" | skopeo login "$registry_host" --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Resolve source digests
         id: resolve
@@ -210,7 +210,10 @@ jobs:
           set -euo pipefail
           registry_host="${REGISTRY#docker://}"
           registry_host="${registry_host%%/*}"
-          echo "$GH_TOKEN" | skopeo login "$registry_host" --username "${{ github.actor }}" --password-stdin
+          echo "$GH_TOKEN" | skopeo login "$registry_host" --username "$GITHUB_ACTOR" --password-stdin
+          # cosign reads Docker's config, not skopeo's auth.json; without this it
+          # verifies a private package anonymously and fails with UNAUTHORIZED.
+          echo "$GH_TOKEN" | docker login "$registry_host" --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
