@@ -44,10 +44,11 @@ while IFS= read -r variant; do
   fi
 
   ref="${REGISTRY}/${image}@${digest}"
+  echo "Verifying ${ref}"
   if cosign verify \
     --certificate-identity-regexp "$IDENTITY_REGEXP" \
     --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-    "$ref" >/dev/null 2>&1; then
+    "$ref" >/dev/null; then
     results=$(jq -c --arg image "$image" '. + {($image): "passed"}' <<<"$results")
     rows+="${image}|passed|signature verified"$'\n'
   else

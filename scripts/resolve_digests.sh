@@ -25,7 +25,8 @@ while IFS= read -r variant; do
   count=$((count + 1))
   ref="${REGISTRY}/${image}:${TARGET_TAG}"
 
-  if digest=$(skopeo inspect --format '{{.Digest}}' "docker://${ref}" 2>/dev/null); then
+  echo "Resolving ${ref}"
+  if digest=$(skopeo inspect --format '{{.Digest}}' "docker://${ref}"); then
     digests=$(jq -c --arg image "$image" --arg digest "$digest" '. + {($image): $digest}' <<<"$digests")
     rows+="${image}|${digest}"$'\n'
   else
