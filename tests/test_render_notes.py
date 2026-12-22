@@ -164,6 +164,32 @@ class TestSectionScreenshot:
         )
         assert md == ""
 
+    def test_screenshot_asset_uses_immutable_release_url(self):
+        md = render_notes._section_screenshot(
+            "ghcr.io/projectbluefin/bluefin",
+            "stable-20260621",
+            "Bluefin",
+            repo="projectbluefin/bluefin",
+            screenshot_asset="desktop-screenshot.png",
+        )
+        assert (
+            'src="https://github.com/projectbluefin/bluefin/releases/download/'
+            'stable-20260621/desktop-screenshot.png"'
+        ) in md
+        assert "projectbluefin.github.io/testsuite/screenshots/" not in md
+
+    def test_screenshot_asset_without_repo_falls_back_to_gh_pages(self):
+        md = render_notes._section_screenshot(
+            "ghcr.io/projectbluefin/bluefin",
+            "stable-20260621",
+            "Bluefin",
+            screenshot_asset="desktop-screenshot.png",
+        )
+        assert (
+            "https://projectbluefin.github.io/testsuite/screenshots/"
+            "bluefin-testing-smoke-latest.png"
+        ) in md
+
 
 # ── _section_supply_chain ─────────────────────────────────────────────────────
 
@@ -602,7 +628,7 @@ class TestSkipCard:
 
 
 class TestSectionOrder:
-    def _run_main(self, tmp_path, variants=None, extra_components=None):
+    def _run_main(self, tmp_path, variants=None, extra_components=None, screenshot_asset=None):
         import json, sys
         sbom = {"spdxVersion": "SPDX-2.3", "packages": [
             {"name": "kernel", "versionInfo": "6.10.0"}
@@ -640,6 +666,8 @@ class TestSectionOrder:
             e_path = tmp_path / "extra.json"
             e_path.write_text(json.dumps(extra_components))
             argv += ["--extra-components", str(e_path)]
+        if screenshot_asset:
+            argv += ["--screenshot-asset", screenshot_asset]
 
         old_argv = sys.argv
         sys.argv = argv
@@ -697,3 +725,11 @@ class TestSectionOrder:
         details_start = md.find("<details>")
         cosign_pos = md.find("cosign verify")
         assert cosign_pos > details_start
+
+    def test_screenshot_asset_cli_flag(self, tmp_path):
+        md = self._run_main(tmp_path, screenshot_asset="desktop-screenshot.png")
+        assert (
+            'src="https://github.com/example/img/releases/download/'
+            'stable-20260621/desktop-screenshot.png"'
+        ) in md
+        assert "projectbluefin.github.io/testsuite/screenshots/" not in md

@@ -177,6 +177,11 @@ if [[ "${CARD_RENDERED}" == "true" ]]; then
   CARD_ASSETS+=("release-card-dark.png")
 fi
 
+SCREENSHOT_ASSETS=()
+if [[ "${SCREENSHOT_FOUND:-false}" == "true" ]]; then
+  SCREENSHOT_ASSETS+=("desktop-screenshot.png")
+fi
+
 TARGET_ARGS=()
 if [[ -n "${TARGET_SHA}" ]]; then
   TARGET_ARGS=(--target "${TARGET_SHA}")
@@ -189,6 +194,7 @@ URL=$(gh release create "${TAG}" \
   ${DRAFT_FLAG} \
   ${PRERELEASE_FLAG} \
   "${CARD_ASSETS[@]}" \
+  "${SCREENSHOT_ASSETS[@]}" \
   "${SBOM_FILENAME}" \
   "${OVERFLOW_ASSETS[@]}" \
   | tail -n1)
@@ -223,6 +229,7 @@ setup() {
   export OVERFLOW_FOUND="false"
   export SBOM_FILENAME=""
   export CARD_RENDERED="true"
+  export SCREENSHOT_FOUND="false"
 }
 
 teardown() {
@@ -572,4 +579,24 @@ setup_card_env() {
   run cat "$GH_CALL_LOG"
   [[ "$output" == *"--notes-file release-notes.md bluefin.spdx.json"* ]]
   [[ "$output" != *"release-card"* ]]
+}
+
+@test "create release: screenshot found attaches desktop-screenshot.png" {
+  stub_gh
+  export SCREENSHOT_FOUND="true"
+  export SBOM_FILENAME="bluefin.spdx.json"
+  run bash -c "$CREATE_RELEASE_LOGIC"
+  [ "$status" -eq 0 ]
+  run cat "$GH_CALL_LOG"
+  [[ "$output" == *"release-card-dark.png desktop-screenshot.png bluefin.spdx.json"* ]]
+}
+
+@test "create release: no screenshot leaves desktop-screenshot.png off the asset list" {
+  stub_gh
+  export SCREENSHOT_FOUND="false"
+  export SBOM_FILENAME="bluefin.spdx.json"
+  run bash -c "$CREATE_RELEASE_LOGIC"
+  [ "$status" -eq 0 ]
+  run cat "$GH_CALL_LOG"
+  [[ "$output" != *"desktop-screenshot.png"* ]]
 }
