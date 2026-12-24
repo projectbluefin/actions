@@ -137,16 +137,14 @@ jobs:
           fi
 
           max_attempts=5
-          # shellcheck disable=SC2016
-          repair_cmd='test -e "$(git rev-parse --git-dir)/index" || git checkout --quiet --force HEAD'
 
           for ((attempt = 1; attempt <= max_attempts; attempt++)); do
-            # An interrupted clone can leave a submodule with no index or files,
-            # and a plain update skips it when HEAD already matches the pin.
-            # Repair any missing index before retrying the recursive update.
+            # --force also refills a submodule that an interrupted attempt left
+            # with no index or files, even when HEAD already matches the pin.
             if git submodule sync --recursive &&
-              git submodule foreach --recursive --quiet "${repair_cmd}" &&
-              git -c submodule.fetchJobs=1 submodule update --init --recursive --force; then
+              git -c submodule.fetchJobs=1 \
+                -c url.https://github.com/.insteadOf=git@github.com: \
+                submodule update --init --recursive --force --depth=1; then
               exit 0
             fi
             if (( attempt == max_attempts )); then

@@ -63,7 +63,7 @@ jobs:
 
 The retry step:
 - skips immediately with exit 0 when `.gitmodules` is absent or empty, so callers without submodules incur no extra git calls,
-- runs `git submodule sync --recursive`, repairs any interrupted submodule worktree whose `index` file is missing (`git checkout --quiet --force HEAD` inside `git submodule foreach`), and runs `git -c submodule.fetchJobs=1 submodule update --init --recursive --force`,
+- runs `git submodule sync --recursive` and `git -c submodule.fetchJobs=1 -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --recursive --force --depth=1` (`--depth=1` preserves shallow-clone parity with `actions/checkout`, `--force` refills any interrupted submodule worktree even when `HEAD` already matches the pin, and `insteadOf` preserves `actions/checkout`'s SSH-to-HTTPS rewrite for GitHub submodules),
 - retries up to 5 attempts with linear backoff (`10s`, `20s`, `30s`, `40s`) and fails closed when all attempts are exhausted.
 
 Covered by `tests/test_reusable_build_submodule_retry.py`, which asserts the checkout setting, step order, unchanged inputs/outputs, and executes the verbatim `run:` block against no-submodule, retry, fail-closed, and real recursive-submodule fixtures.

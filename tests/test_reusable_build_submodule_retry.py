@@ -7,8 +7,9 @@ outage, failing the entire image build job before any image work begins.
 The build_container job must instead:
   - check out the caller repository with ``submodules: false``,
   - immediately follow with a retry step that skips repositories with no
-    submodules, repairs interrupted submodule worktrees, and retries recursive
-    submodule updates up to 5 times with growing waits, and
+    submodules and retries shallow recursive submodule updates (with
+    ``--force`` so interrupted worktrees are refilled) up to 5 times with
+    growing waits, and
   - fail closed when all attempts are exhausted.
 
 The execution tests extract the verbatim ``run:`` block from the workflow YAML
@@ -232,9 +233,11 @@ def test_retries_with_growing_backoff_and_succeeds(tmp_path):
     assert len(update_calls) == 3
     for call in update_calls:
         assert "-c submodule.fetchJobs=1" in call
+        assert "-c url.https://github.com/.insteadOf=git@github.com:" in call
         assert "--init" in call
         assert "--recursive" in call
         assert "--force" in call
+        assert "--depth=1" in call
 
     sleeps = sleep_log.read_text(encoding="utf-8").splitlines()
     assert sleeps == ["10", "20"]
@@ -275,13 +278,16 @@ def test_real_recursive_submodules_and_interrupted_worktree_recovery(tmp_path):
     _make_git_repo(nested_src, "nested.txt", "nested-content\n")
 
     sub_src = tmp_path / "sub-src"
-    _make_git_repo(sub_src, "sub.txt", "sub-content\n")
-    _git(sub_src, "submodule", "add", str(nested_src), "nested")
+    _make_git_repo(sub_src, "sub.txt", "sub-v1\n")
+    (sub_src / "sub.txt").write_text("sub-content\n", encoding="utf-8")
+    _git(sub_src, "commit", "-q", "-am", "update sub.txt")
+    _git(sub_src, "submodule", "add", nested_src.as_uri(), "nested")
     _git(sub_src, "commit", "-q", "-m", "add nested submodule")
+    assert int(_git(sub_src, "rev-list", "--count", "HEAD")) == 3
 
     super_src = tmp_path / "super-src"
     _make_git_repo(super_src, "root.txt", "root-content\n")
-    _git(super_src, "submodule", "add", str(sub_src), "ext")
+    _git(super_src, "submodule", "add", sub_src.as_uri(), "ext")
     _git(super_src, "commit", "-q", "-m", "add ext submodule")
 
     # Clone superproject with submodules disabled (mirrors actions/checkout submodules: false).
@@ -308,6 +314,9 @@ def test_real_recursive_submodules_and_interrupted_worktree_recovery(tmp_path):
     assert (
         checkout / "ext" / "nested" / "nested.txt"
     ).read_text(encoding="utf-8") == "nested-content\n"
+    assert int(_git(checkout / "ext", "rev-list", "--count", "HEAD")) == 1, (
+        "submodule update should keep shallow --depth=1 parity with actions/checkout"
+    )
 
     # Simulate an interrupted clone: HEAD matches the pin, but index and files are gone.
     ext_git_dir = Path(_git(checkout / "ext", "rev-parse", "--git-dir"))
