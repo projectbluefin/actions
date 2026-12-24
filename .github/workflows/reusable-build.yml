@@ -120,7 +120,43 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: recursive
+          # Submodule hosts (such as codeberg.org) can transiently return 5xx.
+          # Keep the repository checkout independent so the retry step below
+          # can recover with backoff without restarting the whole job.
+          submodules: false
+
+      - name: Checkout submodules with retry
+        id: checkout-submodules
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! -s .gitmodules ]]; then
+            echo "No submodules configured; skipping submodule checkout."
+            exit 0
+          fi
+
+          max_attempts=5
+          # shellcheck disable=SC2016
+          repair_cmd='test -e "$(git rev-parse --git-dir)/index" || git checkout --quiet --force HEAD'
+
+          for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+            # An interrupted clone can leave a submodule with no index or files,
+            # and a plain update skips it when HEAD already matches the pin.
+            # Repair any missing index before retrying the recursive update.
+            if git submodule sync --recursive &&
+              git submodule foreach --recursive --quiet "${repair_cmd}" &&
+              git -c submodule.fetchJobs=1 submodule update --init --recursive --force; then
+              exit 0
+            fi
+            if (( attempt == max_attempts )); then
+              echo "::error::Submodule checkout failed after ${max_attempts} attempts" >&2
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "Submodule checkout failed; retrying in ${delay}s (${attempt}/${max_attempts})" >&2
+            sleep "$delay"
+          done
 
       - name: Setup runner
         uses: $/bootc-build/setup-runner
