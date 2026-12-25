@@ -57,6 +57,17 @@ jobs:
       architecture: '["x86_64"]'
 ```
 
+### Submodule checkout with retry
+
+`build_container` checks out the caller repository with `submodules: false` and immediately follows with `Checkout submodules with retry`. Never switch `Checkout` back to `submodules: recursive` without a retry wrapper: external submodule hosts can transiently return HTTP 5xx, and `actions/checkout`'s built-in retries give up within about a minute and fail the job before any build work starts.
+
+The retry step:
+- skips immediately with exit 0 when `.gitmodules` is absent or empty, so callers without submodules incur no extra git calls,
+- runs `git submodule sync --recursive` and `git -c submodule.fetchJobs=1 -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --recursive --force --depth=1` (`--depth=1` preserves shallow-clone parity with `actions/checkout`, `--force` refills any interrupted submodule worktree even when `HEAD` already matches the pin, and `insteadOf` preserves `actions/checkout`'s SSH-to-HTTPS rewrite for GitHub submodules),
+- retries up to 5 attempts with linear backoff (`10s`, `20s`, `30s`, `40s`) and fails closed when all attempts are exhausted.
+
+Covered by `tests/test_reusable_build_submodule_retry.py`, which asserts the checkout setting, step order, unchanged inputs/outputs, and executes the verbatim `run:` block against no-submodule, retry, fail-closed, and real recursive-submodule fixtures.
+
 ---
 
 ## `server-installer-test.yml` — exported installer smoke test
