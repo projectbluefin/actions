@@ -563,11 +563,18 @@ calling workflow
                (falls back to placeholder PNGs + _card_placeholder marker if
                 Playwright/browser rendering is unavailable; the release then
                 drops the card instead of publishing a blank one)
-            5. render_notes.py → release-notes.md
+            5. fetch desktop screenshot (best-effort, when enable-desktop-screenshot != false)
+               • tries digest-keyed GHCR artifact first:
+                 oras pull ghcr.io/projectbluefin/testsuite/desktop-screenshot:digest-<sha12>-smoke
+               • falls back to gh-pages latest URL:
+                 https://projectbluefin.github.io/testsuite/screenshots/<slug>-testing-smoke-latest.png
+            6. render_notes.py → release-notes.md
                  • key components table (notable packages)
+                 • desktop screenshot (references immutable release asset
+                   desktop-screenshot.png when fetched; falls back to gh-pages URL)
                  • collapsible full SPDX package inventory
                  • supply chain section (cosign, oras, slsa-verifier)
-            6. gh release create (attaches card PNGs when drawn + SBOM)
+            7. gh release create (attaches card PNGs when drawn + desktop-screenshot.png when fetched + SBOM)
 ```
 
 ### Inputs
@@ -589,7 +596,7 @@ calling workflow
 | `badge-label` | | `Stable` | Badge text on the card (e.g. `LTS`, `Alpha`) |
 | `docs-url` | | `https://docs.projectbluefin.io/changelogs` | Footer and supply chain link |
 | `sbom-filename` | | basename of `sbom-path` | Asset filename attached to the release |
-| `enable-desktop-screenshot` | | `true` | Include testsuite desktop screenshot section |
+| `enable-desktop-screenshot` | | `true` | Include testsuite desktop screenshot section (attaches `desktop-screenshot.png` as an immutable release asset when fetched) |
 | `draft` | | `false` | Create as draft |
 | `prerelease` | | `false` | Mark as pre-release |
 

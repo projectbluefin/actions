@@ -111,15 +111,26 @@ def _screenshot_slug(image: str) -> str:
     return slug
 
 
-def _section_screenshot(image: str, tag: str, project_name: str, skip: bool = False) -> str:
+def _section_screenshot(
+    image: str,
+    tag: str,
+    project_name: str,
+    *,
+    repo: str = "",
+    screenshot_asset: str = "",
+    skip: bool = False,
+) -> str:
     """Render desktop screenshot section with HTML img tag and caption."""
     if skip:
         return ""
-    slug = _screenshot_slug(image)
-    url = (
-        f"https://projectbluefin.github.io/testsuite/screenshots/"
-        f"{slug}-testing-smoke-latest.png"
-    )
+    if screenshot_asset and repo:
+        url = f"https://github.com/{repo}/releases/download/{tag}/{screenshot_asset}"
+    else:
+        slug = _screenshot_slug(image)
+        url = (
+            f"https://projectbluefin.github.io/testsuite/screenshots/"
+            f"{slug}-testing-smoke-latest.png"
+        )
     base_image = re.sub(r"^[^/]+/[^/]+/", "", image)
     return (
         "## Desktop Screenshot\n\n"
@@ -471,6 +482,8 @@ def main() -> None:
                     help="Path to write full notes when truncation occurs")
     ap.add_argument("--skip-screenshot",  action="store_true",
                     help="Omit desktop screenshot section from release notes")
+    ap.add_argument("--screenshot-asset", default="",
+                    help="Filename of the desktop screenshot release asset (optional)")
     ap.add_argument("--skip-card",        action="store_true",
                     help="Omit the release card image line from release notes")
     args = ap.parse_args()
@@ -512,7 +525,14 @@ def main() -> None:
         "",
         _section_pr_changelog(github_parsed["prs"]),
         "",
-        _section_screenshot(args.image, args.tag, args.project_name, skip=args.skip_screenshot),
+        _section_screenshot(
+            args.image,
+            args.tag,
+            args.project_name,
+            repo=args.repo,
+            screenshot_asset=args.screenshot_asset,
+            skip=args.skip_screenshot,
+        ),
         "",
         _section_supply_chain(
             image=args.image,
@@ -559,7 +579,14 @@ def main() -> None:
             "",
             _section_pr_changelog(github_parsed["prs"]),
             "",
-            _section_screenshot(args.image, args.tag, args.project_name, skip=args.skip_screenshot),
+            _section_screenshot(
+            args.image,
+            args.tag,
+            args.project_name,
+            repo=args.repo,
+            screenshot_asset=args.screenshot_asset,
+            skip=args.skip_screenshot,
+        ),
             "",
             _section_supply_chain(
                 image=args.image,
