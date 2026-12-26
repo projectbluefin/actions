@@ -118,7 +118,9 @@ runs:
           # --authfile uses the same explicit path as sudo podman login above,
           # bypassing XDG_RUNTIME_DIR which is inaccessible to sudo on Ubuntu 24.04.
           # --retry-delay requires buildah >= 1.28 (ubuntu-24.04 ships 1.35+)
-          sudo buildah push \
+          # Test the push itself: under `set -e` a bare failing push would end the
+          # step here and the retry below would never run.
+          if sudo buildah push \
             --authfile "${RUNNER_TEMP}/push-auth.json" \
             --compression-format "${COMPRESSION_FORMAT}" \
             --compression-level 3 \
@@ -126,16 +128,16 @@ runs:
             --retry 5 --retry-delay 30s \
             --digestfile "${DIGEST_FILE}" \
             "${IMAGE_NAME}:${DEFAULT_TAG}" \
-            "${REGISTRY_LOWER}/${IMAGE_NAME}:${DEFAULT_TAG}"
+            "${REGISTRY_LOWER}/${IMAGE_NAME}:${DEFAULT_TAG}"; then
+            # The digest comes from the push itself, never from reading the
+            # mutable tag back: a stale registry read would return the
+            # digest of the previous image and the wrong image would be signed.
+            # buildah ran as root, so hand the digest file to the runner user.
+            sudo chown "$(id -u):$(id -g)" "${DIGEST_FILE}"
 
-          # The digest comes from the push itself, never from reading the
-          # mutable tag back: a stale registry read would return the
-          # digest of the previous image and the wrong image would be signed.
-          # buildah ran as root, so hand the digest file to the runner user.
-          sudo chown "$(id -u):$(id -g)" "${DIGEST_FILE}"
-
-          if [[ -s "${DIGEST_FILE}" ]] && [[ $(<"${DIGEST_FILE}") == sha256:* ]]; then
-            break
+            if [[ -s "${DIGEST_FILE}" ]] && [[ $(<"${DIGEST_FILE}") == sha256:* ]]; then
+              break
+            fi
           fi
 
           if [[ ${attempt} -ge ${MAX_ATTEMPTS} ]]; then
