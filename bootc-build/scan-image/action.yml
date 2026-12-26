@@ -39,6 +39,9 @@ outputs:
   os-packages-scanned:
     description: "false when Trivy could not identify the OS family and scanned no OS packages (RPMs); true otherwise."
     value: ${{ steps.summarize-cves.outputs.os-packages-scanned }}
+  secrets-found:
+    description: "true when Trivy reported a possible secret at the severity threshold; false otherwise. Report-only: it never fails the action."
+    value: ${{ steps.summarize-cves.outputs.secrets-found }}
 
 runs:
   using: "composite"
@@ -184,8 +187,18 @@ runs:
             trivy = json.loads(trivy_results_path.read_text(encoding="utf-8"))
         seen = set()
         critical_entries = []
+        secrets = []
         for result in trivy.get("Results", []) or []:
             target = result.get("Target", "")
+            for secret in result.get("Secrets", []) or []:
+                # Keep only where and what kind: Match and Code can hold the secret itself.
+                secrets.append(
+                    (
+                        normalize_severity(secret.get("Severity")),
+                        str(secret.get("RuleID", "")),
+                        str(target),
+                    )
+                )
             for vuln in result.get("Vulnerabilities", []) or []:
                 cve_id = vuln.get("VulnerabilityID", "")
                 if not cve_id.startswith("CVE-"):
@@ -247,6 +260,7 @@ runs:
             output.write(f"issue-title={issue_title}\n")
             output.write(f"findings-file={findings_path}\n")
             output.write(f"os-packages-scanned={'true' if os_packages_scanned else 'false'}\n")
+            output.write(f"secrets-found={'true' if secrets else 'false'}\n")
 
         if not os_packages_scanned:
             family_label = os_family or "not detected"
@@ -264,6 +278,26 @@ runs:
                         "Only language packages were scanned. An empty CVE list here does **not** mean "
                         "the image is clean.\n"
                     )
+
+        if secrets:
+            print(
+                f"::warning::{len(secrets)} possible secret(s) detected in {display_ref}. "
+                "See the job summary for the rule and file; revoke any real credential."
+            )
+            summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary_path:
+                # File names come from the image, so keep each one inside its table cell.
+                def cell(value):
+                    return "".join(c if c.isprintable() and c not in "`|" else "?" for c in value)
+
+                with Path(summary_path).open("a", encoding="utf-8") as summary:
+                    summary.write(
+                        "### :warning: Possible secrets in the image\n\n"
+                        "The values are not shown here. Anyone who can pull the image can read them.\n\n"
+                        "| Severity | Rule | File |\n| --- | --- | --- |\n"
+                    )
+                    for severity, rule, target in sorted(set(secrets)):
+                        summary.write(f"| {severity} | `{cell(rule)}` | `{cell(target)}` |\n")
 
         if total_cves:
             print(f"::warning::{total_cves} CVE(s) detected in {display_ref}")

@@ -414,9 +414,12 @@ other automated write traffic there. Gate issue creation on `github.repository_o
   `ENV` instructions (e.g. `ENV SECRET_KEY=...` in a Containerfile). These survive layer
   squashing and are visible to anyone who pulls the image.
 
-Both are additive to the existing vuln scan and use the same `exit-code` setting (report-only
-on PRs, gating on push). Secret findings appear as SARIF annotations in the GitHub Security tab
-alongside CVEs.
+Both are additive to the existing vuln scan and are report-only on every event: a finding never
+blocks a push. Secret findings appear as SARIF annotations in the GitHub Security tab alongside
+CVEs. The summarize step also emits a `::warning::`, lists the rule and file in the job summary
+(never the value) and sets the `secrets-found` output, so a finding stays visible when the SARIF
+upload fails. The warning covers only severities in `severity-threshold`; Trivy rates private
+keys HIGH, so add `HIGH` to the threshold to be warned about them.
 
 **Important:** secret scanning is best-effort — Trivy detects high-entropy strings and known
 secret patterns, but cannot catch all credential types. The primary defence against secrets
