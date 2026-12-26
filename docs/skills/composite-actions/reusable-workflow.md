@@ -70,6 +70,11 @@ Covered by `tests/test_reusable_build_submodule_retry.py`, which asserts the che
 
 ---
 
+The final `check` job must list both `preflight` and `build_container` in `needs`.
+GitHub exposes only direct dependencies in the [`needs` context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context).
+If preflight fails or is cancelled, the build is skipped. Since the check accepts skipped builds,
+it needs the preflight result to report that failure. Run `python -m pytest tests/test_reusable_build_check_gate.py` to verify both cases.
+
 ## `server-installer-test.yml` — exported installer smoke test
 
 This workflow owns only the GitHub-hosted runner setup: artifact download, QEMU/KVM packages, and failure-artifact upload. The consuming repository owns installer semantics through a `test-installer-artifact` Just recipe. Keep local build orchestration in a separate wrapper such as `show-me-the-future`; CI tests artifacts from the existing build job rather than rebuilding them.
