@@ -651,7 +651,7 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [build_container]
+    needs: [preflight, build_container]
     steps:
       - name: Check Jobs
         env:
