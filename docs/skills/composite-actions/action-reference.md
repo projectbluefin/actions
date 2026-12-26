@@ -497,6 +497,8 @@ Wraps `aquasecurity/trivy-action` to scan a locally built OCI image for CVEs **b
 
 **Unsupported OS (e.g. Hummingbird-based images):** Trivy identifies the distro from `/etc/os-release`. When it cannot (it logs `Detected OS family="none"` / `Unsupported os`), it skips the rpmdb and scans only language packages, so the CVE list is silently missing every RPM. Trivy has no flag to force an OS family. The summarize step detects this from the JSON report (`Metadata.OS.Family` empty or `none` and no `os-pkgs` result), emits a `::warning::` and writes **"OS packages not scanned: unsupported OS"** to the job summary so an empty result is never read as clean. The action output `os-packages-scanned` is `false` in that case; give the `uses:` step an `id:` to read it as `steps.<id>.outputs.os-packages-scanned`. Fedora/CentOS-based images are unaffected.
 
+**Secret findings:** Trivy also looks for credentials in the image files and `ENV` lines. These findings are report-only. The summarize step emits a `::warning::`, lists severity, rule and file in the job summary, and sets the `secrets-found` output, so a finding stays visible when the SARIF upload fails. When editing this step, never print Trivy's `Match` or `Code` fields: they can hold the secret itself. Only severities in `severity-threshold` are reported; see `docs/skills/supply-chain.md` → "Secret scanning".
+
 Inputs:
 
 | Input | Default | Description |
