@@ -182,7 +182,7 @@ Before the user-space registry login, restore ownership of `/run/user/$(id -u)/c
 
 Alias tags are applied server-side via `skopeo copy` from `@<digest>` (no re-upload).
 
-Retry logic: outer `while` loop up to `max-attempts` (default 3), with `retry-wait-seconds` (default 15s) between attempts. The inner `podman push` also carries `--retry 5 --retry-delay 30s`.
+Retry logic: outer `while` loop up to `max-attempts` (default 3), with `retry-wait-seconds` (default 15s) between attempts. Keep the push as the condition of an `if`: under `set -e` a bare failing push ends the step before the loop can retry. The inner `podman push` also carries `--retry 5 --retry-delay 30s`.
 
 ---
 

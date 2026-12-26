@@ -13,6 +13,7 @@
 #   - Successful push → digest written to GITHUB_OUTPUT
 #   - Digest taken from buildah --digestfile, never from the mutable tag
 #   - Retry: digest file empty first attempt, valid on second
+#   - Retry: buildah exits nonzero first attempt, succeeds on second
 #   - Exhausted retries (MAX_ATTEMPTS=1, push always fails) → exit 1
 #   - Alias tags: skopeo copy called for non-default tags
 #   - Single tag: no skopeo copy call
@@ -45,7 +46,9 @@ while true; do
   attempt=$((attempt + 1))
   rm -f "${DIGEST_FILE}"
 
-  sudo buildah push \
+  # Test the push itself: under `set -e` a bare failing push would end the
+  # step here and the retry below would never run.
+  if sudo buildah push \
     --authfile "${RUNNER_TEMP}/push-auth.json" \
     --compression-format "${COMPRESSION_FORMAT}" \
     --compression-level 3 \
@@ -53,16 +56,16 @@ while true; do
     --retry 5 --retry-delay 30s \
     --digestfile "${DIGEST_FILE}" \
     "${IMAGE_NAME}:${DEFAULT_TAG}" \
-    "${REGISTRY_LOWER}/${IMAGE_NAME}:${DEFAULT_TAG}"
+    "${REGISTRY_LOWER}/${IMAGE_NAME}:${DEFAULT_TAG}"; then
+    # The digest comes from the push itself, never from reading the
+    # mutable tag back: a stale registry read would return the
+    # digest of the previous image and the wrong image would be signed.
+    # buildah ran as root, so hand the digest file to the runner user.
+    sudo chown "$(id -u):$(id -g)" "${DIGEST_FILE}"
 
-  # The digest comes from the push itself, never from reading the
-  # mutable tag back: a stale registry read would return the
-  # digest of the previous image and the wrong image would be signed.
-  # buildah ran as root, so hand the digest file to the runner user.
-  sudo chown "$(id -u):$(id -g)" "${DIGEST_FILE}"
-
-  if [[ -s "${DIGEST_FILE}" ]] && [[ $(<"${DIGEST_FILE}") == sha256:* ]]; then
-    break
+    if [[ -s "${DIGEST_FILE}" ]] && [[ $(<"${DIGEST_FILE}") == sha256:* ]]; then
+      break
+    fi
   fi
 
   if [[ ${attempt} -ge ${MAX_ATTEMPTS} ]]; then
@@ -300,6 +303,48 @@ EOF
   [ "$status" -eq 1 ]
   grep -q 'copy docker://ghcr.io/projectbluefin/my-image@sha256:newpushed docker://ghcr.io/projectbluefin/my-image:stable' "$SKOPEO_CALL_LOG"
   ! grep -q 'oldstale' "$SKOPEO_CALL_LOG"
+}
+
+@test "push retries after buildah exits nonzero" {
+  cat > "${MOCK_DIR}/buildah" << EOF
+#!/usr/bin/env bash
+COUNT_FILE="${TEST_TMP}/buildah_count"
+n=\$(cat "\$COUNT_FILE" 2>/dev/null || echo 0)
+n=\$((n + 1))
+echo "\$n" > "\$COUNT_FILE"
+[[ \$n -lt 2 ]] && exit 125
+while [[ \$# -gt 0 ]]; do
+  if [[ "\$1" == "--digestfile" ]]; then printf 'sha256:retried-ok' > "\$2"; fi
+  shift
+done
+exit 0
+EOF
+  chmod +x "${MOCK_DIR}/buildah"
+
+  run_push
+  [ "$status" -eq 0 ]
+  [ "$(cat "${TEST_TMP}/buildah_count")" -eq 2 ]
+  [ "$(get_output digest)" = "sha256:retried-ok" ]
+}
+
+@test "a failed push never counts as success even if it wrote a digest" {
+  export MAX_ATTEMPTS="2"
+  cat > "${MOCK_DIR}/buildah" << 'EOF'
+#!/usr/bin/env bash
+echo "$@" >> "${BUILDAH_CALL_LOG}"
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--digestfile" ]]; then printf 'sha256:not-pushed' > "$2"; fi
+  shift
+done
+exit 125
+EOF
+  chmod +x "${MOCK_DIR}/buildah"
+
+  run_push
+  [ "$status" -ne 0 ]
+  [ "$(wc -l < "$BUILDAH_CALL_LOG")" -eq 2 ]
+  [[ "$output" == *"Push failed after 2 attempts"* ]]
+  [ -z "$(get_output digest)" ]
 }
 
 @test "push fails immediately when buildah exits nonzero and MAX_ATTEMPTS=1" {
