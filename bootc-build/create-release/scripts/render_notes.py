@@ -319,6 +319,7 @@ def _section_supply_chain(
     cert_regexp: str,
     sbom_filename: str,
     docs_url: str,
+    total: int,
 ) -> str:
     """
     Supply chain verification section using CNCF / OpenSSF tools:
@@ -334,11 +335,30 @@ def _section_supply_chain(
         https://github.com/slsa-framework/slsa-verifier
     """
     image_at_digest = f"{image}@{digest}"
+    asset_link = (
+        f"[`{sbom_filename}`](https://github.com/{repo}/releases/download/{tag}/{sbom_filename})"
+    )
+
+    # With no packages, the release asset is a stand-in and we cannot tell
+    # whether the image itself carries an SBOM, so promise neither.
+    if total:
+        intro = "This image is signed, attested, and ships a full SPDX-JSON SBOM."
+        referrer = "The SBOM ([SPDX 2.3 JSON](https://spdx.dev/)) is attached to the image as an"
+        asset_note = f"The SBOM is also attached to this release as\n{asset_link}."
+        attestation = "The SBOM is also stored as a signed"
+    else:
+        intro = (
+            "This image is signed and attested. The package list (SBOM) for this release\n"
+            "is not available, so the SBOM steps below may find nothing."
+        )
+        referrer = "If an SBOM ([SPDX 2.3 JSON](https://spdx.dev/)) was published, it is attached to the image as an"
+        asset_note = f"The {asset_link}\nfile attached to this release lists no packages."
+        attestation = "If an SBOM was published, it is also stored as a signed"
 
     body = f"""\
 ## Supply chain
 
-This image is signed, attested, and ships a full SPDX-JSON SBOM.
+{intro}
 Every artifact below is verifiable without trusting this release page.
 
 **Tools required** — install via Homebrew or see links in each section:
@@ -368,7 +388,7 @@ image will produce a verification error.
 
 ### 2 — Fetch and inspect the SBOM
 
-The SBOM ([SPDX 2.3 JSON](https://spdx.dev/)) is attached to the image as an
+{referrer}
 [OCI referrer](https://oras.land) using
 [ORAS](https://github.com/oras-project/oras) (CNCF graduated project).
 
@@ -384,14 +404,13 @@ oras pull \\
   {image}@<SBOM_DIGEST>
 ```
 
-The SBOM is also attached to this release as
-[`{sbom_filename}`](https://github.com/{repo}/releases/download/{tag}/{sbom_filename}).
+{asset_note}
 
 ---
 
 ### 3 — Verify the SBOM attestation
 
-The SBOM is also stored as a signed
+{attestation}
 [GitHub SBOM attestation](https://docs.github.com/en/actions/security-guides/using-artifact-attestations-to-establish-provenance-for-builds)
 in the Sigstore transparency log.
 
@@ -524,6 +543,7 @@ def main() -> None:
             cert_regexp=args.cert_regexp,
             sbom_filename=sbom_filename,
             docs_url=args.docs_url,
+            total=total,
         ),
         "",
         f"Full changelog \u2192 {args.docs_url}\n",
@@ -571,6 +591,7 @@ def main() -> None:
                 cert_regexp=args.cert_regexp,
                 sbom_filename=sbom_filename,
                 docs_url=args.docs_url,
+                total=total,
             ),
             "",
             f"Full changelog \u2192 {args.docs_url}\n",
