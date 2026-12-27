@@ -603,6 +603,11 @@ publication is never blocked by browser provisioning. When the marker is present
 `gh release create` attaches no `release-card*.png`. When Playwright is present the card is drawn,
 shown and attached exactly as before.
 
+**Empty SBOMs:** `reusable-release.yml` hands over an SBOM with no packages when generation fails.
+`sbom_diff.py` skips the package diff when either the current or the previous SBOM is empty, so the
+notes never claim that every package was removed or that nothing changed. When the current SBOM is
+empty the notes say the package list is not available.
+
 ### Supply chain verification section (user-facing)
 
 The generated `release-notes.md` always includes a **Supply chain** section

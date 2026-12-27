@@ -73,6 +73,11 @@ class TestSectionDiffSummary:
         md = render_notes._section_diff_summary(DIFF_FULL, has_prev=True, total=423)
         assert "2" in md  # 2 changed
 
+    def test_empty_package_list_is_reported_as_unavailable(self):
+        md = render_notes._section_diff_summary(DIFF_EMPTY, has_prev=False, total=0)
+        assert "not available" in md
+        assert "0 packages" not in md
+
     def test_no_changes_still_generates_section(self):
         md = render_notes._section_diff_summary(DIFF_EMPTY, has_prev=True, total=100)
         assert md != ""

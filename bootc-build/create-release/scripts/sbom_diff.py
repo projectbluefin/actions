@@ -207,7 +207,13 @@ def main() -> None:
         print(f"Loading previous SBOM: {args.previous}")
         prev_map = load_pkg_map(args.previous)
         print(f"  {len(prev_map)} packages")
-        has_prev = True
+        # A release whose SBOM could not be generated ships an empty placeholder.
+        # Comparing against it reports every package as removed, or none as
+        # changed, so treat an empty side as having no baseline.
+        has_prev = bool(curr_map and prev_map)
+        if not has_prev:
+            print("::warning::An SBOM lists no packages; skipping the package diff")
+            prev_map = None
 
     notable   = extract_notable(curr_map, prev_map, notable_spec)
     diff_data = diff_sboms(curr_map, prev_map) if prev_map else {

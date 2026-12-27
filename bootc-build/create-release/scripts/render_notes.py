@@ -150,6 +150,8 @@ def _section_notable(notable: list[dict]) -> str:
 
 
 def _section_diff_summary(diff: dict, has_prev: bool, total: int) -> str:
+    if not total:
+        return "> The package list for this release is not available.\n"
     if not has_prev:
         return (
             f"> **{total} packages** in this image. "
