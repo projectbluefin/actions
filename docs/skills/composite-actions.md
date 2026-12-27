@@ -331,6 +331,12 @@ jobs:
 
 4. After ~4 weeks, bootstrap heuristics are replaced by observed churn data automatically.
 
+**State persistence across runs:**
+
+- Every run writes `files/pkg-versions.json` and `files/pkg-churn.json` to an orphan state branch (`cadence/state-<target_branch>`) via git plumbing without modifying the working tree or opening a PR.
+- On startup, the workflow restores both files from `cadence/state-<target_branch>` first, falling back to `<target_branch>` when the state branch does not exist yet so existing consumers need no migration.
+- A PR on `cadence/update-intervals-<target_branch>` is opened or updated only when `files/pkg-intervals.tsv` itself changes (including on first-run bootstrap when it is untracked). Keeping `cadence/state-*` unprotected in consumer rulesets lets churn counts accumulate across runs even when no interval changes or a cadence PR is still open.
+
 **Bootstrap heuristics** (used for the first 4 weeks):
 
 | Pattern | Interval |

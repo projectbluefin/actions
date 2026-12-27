@@ -406,3 +406,495 @@ class TestWrittenFiles:
         )
         assert result.returncode == 0, result.stderr
         assert read_intervals(tmp_path) == {"bash": "monthly"}
+
+
+# ---------------------------------------------------------------------------
+# Multi-run workflow harness & state persistence tests
+# ---------------------------------------------------------------------------
+
+DATETIME_IMPORT = "from datetime import datetime, timedelta"
+MOCK_GH_SCRIPT = """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+prs_path = Path(os.environ["MOCK_GH_PRS_FILE"])
+log_path = Path(os.environ["MOCK_GH_LOG_FILE"])
+args = sys.argv[1:]
+with log_path.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\\n")
+
+prs = json.loads(prs_path.read_text(encoding="utf-8")) if prs_path.exists() else []
+
+if args[:2] == ["pr", "list"]:
+    head = base = state = None
+    i = 2
+    while i < len(args):
+        if args[i] == "--head":
+            head = args[i + 1]
+            i += 2
+        elif args[i] == "--base":
+            base = args[i + 1]
+            i += 2
+        elif args[i] == "--state":
+            state = args[i + 1]
+            i += 2
+        else:
+            i += 1
+    matches = [
+        p for p in prs
+        if (head is None or p["head"] == head)
+        and (base is None or p["base"] == base)
+        and (state is None or p["state"] == state)
+        and not p.get("isCrossRepository", False)
+    ]
+    if matches:
+        print(matches[0]["number"])
+    sys.exit(0)
+
+if args[:2] == ["pr", "create"]:
+    head = base = title = ""
+    i = 2
+    while i < len(args):
+        if args[i] == "--head":
+            head = args[i + 1]
+            i += 2
+        elif args[i] == "--base":
+            base = args[i + 1]
+            i += 2
+        elif args[i] == "--title":
+            title = args[i + 1]
+            i += 2
+        else:
+            i += 1
+    number = max((p["number"] for p in prs), default=0) + 1
+    prs.append(
+        {
+            "number": number,
+            "head": head,
+            "base": base,
+            "title": title,
+            "state": "open",
+            "isCrossRepository": False,
+        }
+    )
+    prs_path.write_text(json.dumps(prs), encoding="utf-8")
+    print(f"https://github.com/example/consumer/pull/{number}")
+    sys.exit(0)
+
+sys.stderr.write(f"mock gh: unexpected args {args!r}\\n")
+sys.exit(1)
+"""
+
+
+def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+    )
+    if check and result.returncode != 0:
+        raise AssertionError(
+            f"git {' '.join(args)} failed (rc={result.returncode}):\n"
+            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        )
+    return result
+
+
+def _parse_intervals_text(text: str) -> dict[str, str]:
+    entries = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        name, interval = line.split("\t")
+        entries[name] = interval
+    return entries
+
+
+class CadenceRepoHarness:
+    """Executes the real reusable-pkg-cadence.yml steps across consecutive runs
+    against a local bare git remote and a mock ``gh`` binary."""
+
+    SKIPPED_STEPS = {
+        "Generate mergeraptor token",
+        "Checkout consumer repo",
+        "Query installed RPMs from stable image",
+    }
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        target_branch: str = "main",
+        repo: str = "example/consumer",
+        intervals_file: str = DEFAULT_INTERVALS_FILE,
+    ) -> None:
+        self.root = root
+        self.target_branch = target_branch
+        self.repo = repo
+        self.intervals_file = intervals_file
+        self.origin = root / "origin.git"
+        self.prs_file = root / "prs.json"
+        self.gh_log_file = root / "gh.log"
+        self.bin_dir = root / "bin"
+        self.run_count = 0
+
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        mock_gh = self.bin_dir / "gh"
+        mock_gh.write_text(MOCK_GH_SCRIPT, encoding="utf-8")
+        mock_gh.chmod(0o755)
+        self.prs_file.write_text("[]", encoding="utf-8")
+        self.gh_log_file.write_text("", encoding="utf-8")
+
+        _git(root, "init", "--bare", "-q", str(self.origin))
+        seed = root / "seed"
+        _git(root, "clone", "-q", str(self.origin), str(seed))
+        _git(seed, "config", "user.name", "test")
+        _git(seed, "config", "user.email", "test@example.com")
+        (seed / "README.md").write_text("consumer repo\n", encoding="utf-8")
+        _git(seed, "add", "README.md")
+        _git(seed, "commit", "-q", "-m", "initial commit")
+        _git(seed, "push", "-q", "origin", f"HEAD:refs/heads/{self.target_branch}")
+
+    def seed_target_files(self, files: dict[str, str]) -> None:
+        """Commit fixture files directly onto ``target_branch`` in the bare remote."""
+        work = self.root / f"seed-extra-{self.run_count}"
+        _git(self.root, "clone", "-q", "--branch", self.target_branch, str(self.origin), str(work))
+        _git(work, "config", "user.name", "test")
+        _git(work, "config", "user.email", "test@example.com")
+        for rel_path, content in files.items():
+            dest = work / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
+            _git(work, "add", rel_path)
+        _git(work, "commit", "-q", "-m", "seed cadence files")
+        _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{self.target_branch}")
+
+    def _substitute(self, text: str, force_reclassify: str) -> str:
+        replacements = {
+            "${{ inputs.repo }}": self.repo,
+            "${{ inputs.intervals_file }}": self.intervals_file,
+            "${{ inputs.target_branch }}": self.target_branch,
+            "${{ inputs.force_reclassify }}": force_reclassify,
+            "${{ steps.app-token.outputs.token }}": "mock-token",
+        }
+        for needle, value in replacements.items():
+            text = text.replace(needle, value)
+        return text
+
+    def read_branch_file(self, branch: str, rel_path: str) -> str | None:
+        res = _git(self.origin, "show", f"refs/heads/{branch}:{rel_path}", check=False)
+        return res.stdout if res.returncode == 0 else None
+
+    def branch_sha(self, branch: str) -> str | None:
+        res = _git(self.origin, "rev-parse", "--verify", f"refs/heads/{branch}", check=False)
+        return res.stdout.strip() if res.returncode == 0 else None
+
+    def prs(self) -> list[dict]:
+        return json.loads(self.prs_file.read_text(encoding="utf-8"))
+
+    def run_workflow(
+        self,
+        run_date: str,
+        pkgs: dict[str, str],
+        *,
+        auto_merge_prs: bool = True,
+        force_reclassify: str = "false",
+    ) -> dict:
+        """Simulate a fresh GitHub Actions runner executing ``update-cadence``."""
+        self.run_count += 1
+        run_dir = self.root / f"run-{self.run_count:02d}"
+        run_dir.mkdir()
+        consumer_dir = run_dir / "consumer"
+        _git(
+            run_dir,
+            "clone",
+            "-q",
+            "--depth=1",
+            "--branch",
+            self.target_branch,
+            str(self.origin),
+            str(consumer_dir),
+        )
+
+        current_file = run_dir / "current-pkgs.tsv"
+        current_file.write_text(
+            "".join(f"{name}\t{ver}\n" for name, ver in sorted(pkgs.items())),
+            encoding="utf-8",
+        )
+
+        prs_before = len(self.prs())
+        steps = _workflow()["jobs"]["update-cadence"]["steps"]
+        step_outputs: dict[str, dict[str, str]] = {}
+
+        base_env = {
+            **os.environ,
+            "PATH": f"{self.bin_dir}:{os.environ['PATH']}",
+            "MOCK_GH_PRS_FILE": str(self.prs_file),
+            "MOCK_GH_LOG_FILE": str(self.gh_log_file),
+        }
+
+        for idx, step in enumerate(steps):
+            name = step.get("name", f"step-{idx}")
+            if name in self.SKIPPED_STEPS:
+                continue
+
+            condition = step.get("if")
+            if condition is not None:
+                assert condition == "steps.changes.outputs.changed == 'true'", (
+                    f"Unexpected step condition {condition!r} on {name!r}; update harness."
+                )
+                if step_outputs.get("changes", {}).get("changed") != "true":
+                    continue
+
+            step_env = dict(base_env)
+            for k, v in (step.get("env") or {}).items():
+                step_env[k] = self._substitute(str(v), force_reclassify)
+
+            out_file = run_dir / f"step-{idx}.out"
+            out_file.write_text("", encoding="utf-8")
+            step_env["GITHUB_OUTPUT"] = str(out_file)
+
+            if name == STEP_NAME:
+                source = extract_classifier_source()
+                assert CURRENT_PKGS_PATH in source
+                assert DATETIME_IMPORT in source
+                source = source.replace(CURRENT_PKGS_PATH, str(current_file))
+                clock_shim = textwrap.dedent(
+                    f"""\
+                    from datetime import datetime as _real_datetime, timedelta
+                    class datetime(_real_datetime):
+                        @classmethod
+                        def utcnow(cls):
+                            return _real_datetime.strptime({run_date!r}, '%Y-%m-%d')
+                    """
+                )
+                source = source.replace(DATETIME_IMPORT, clock_shim, 1)
+                script = run_dir / "classifier.py"
+                script.write_text(source, encoding="utf-8")
+                res = subprocess.run(
+                    [sys.executable, str(script)],
+                    cwd=run_dir,
+                    env=step_env,
+                    capture_output=True,
+                    text=True,
+                )
+            else:
+                run_script = self._substitute(step["run"], force_reclassify)
+                res = subprocess.run(
+                    ["bash", "-c", run_script],
+                    cwd=run_dir,
+                    env=step_env,
+                    capture_output=True,
+                    text=True,
+                )
+
+            assert res.returncode == 0, (
+                f"Run {self.run_count} ({run_date}) step {name!r} failed "
+                f"(rc={res.returncode}):\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+            )
+
+            step_id = step.get("id")
+            if step_id:
+                parsed: dict[str, str] = {}
+                for line in out_file.read_text(encoding="utf-8").splitlines():
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        parsed[k] = v
+                step_outputs[step_id] = parsed
+
+        pr_branch = f"cadence/update-intervals-{self.target_branch}"
+        state_branch = f"cadence/state-{self.target_branch}"
+        prs_after = self.prs()
+        pr_opened = len(prs_after) > prs_before
+
+        if auto_merge_prs:
+            open_pr = next(
+                (p for p in prs_after if p["head"] == pr_branch and p["state"] == "open"),
+                None,
+            )
+            if open_pr is not None:
+                pr_sha = self.branch_sha(pr_branch)
+                assert pr_sha is not None
+                _git(self.origin, "update-ref", f"refs/heads/{self.target_branch}", pr_sha)
+                open_pr["state"] = "merged"
+                self.prs_file.write_text(json.dumps(prs_after), encoding="utf-8")
+
+        state_churn_raw = self.read_branch_file(state_branch, "files/pkg-churn.json")
+        state_versions_raw = self.read_branch_file(state_branch, "files/pkg-versions.json")
+        target_intervals_raw = self.read_branch_file(self.target_branch, self.intervals_file)
+
+        return {
+            "changed": step_outputs.get("changes", {}).get("changed"),
+            "pr_opened": pr_opened,
+            "total_prs": len(prs_after),
+            "state_sha": self.branch_sha(state_branch),
+            "state_churn": json.loads(state_churn_raw) if state_churn_raw else None,
+            "state_versions": json.loads(state_versions_raw) if state_versions_raw else None,
+            "target_intervals": (
+                _parse_intervals_text(target_intervals_raw) if target_intervals_raw else None
+            ),
+        }
+
+
+class TestMultiRunStatePersistence:
+    """Consecutive workflow runs persist churn and version state across runs
+    without opening extra PRs when intervals are unchanged."""
+
+    def test_thirteen_weekly_runs_promote_weekly_changer_without_extra_prs(self, tmp_path):
+        harness = CadenceRepoHarness(tmp_path)
+        start = datetime(2026, 1, 4)
+
+        results = []
+        for week in range(13):
+            run_date = (start + timedelta(days=7 * week)).strftime("%Y-%m-%d")
+            pkgs = {"foo": f"1.{week}-1", "bar": "1.0-1"}
+            results.append(harness.run_workflow(run_date, pkgs, auto_merge_prs=True))
+
+        # Run 0 (week 0): bootstrap creates pkg-intervals.tsv and opens initial PR.
+        assert results[0]["changed"] == "true"
+        assert results[0]["pr_opened"] is True
+        assert results[0]["target_intervals"] == {"foo": "monthly", "bar": "monthly"}
+
+        # Runs 1..3 (weeks 1..3): no interval changes -> no PRs, yet state branch saves every count.
+        for week in (1, 2, 3):
+            assert results[week]["changed"] == "false"
+            assert results[week]["pr_opened"] is False
+            assert results[week]["state_churn"]["foo"]["changes"] == week
+            assert results[week]["state_versions"]["foo"]["version"] == f"1.{week}-1"
+
+        # Run 4 (week 4): 4 weeks of data reached -> bar demotes monthly -> yearly (PR #2).
+        assert results[4]["changed"] == "true"
+        assert results[4]["pr_opened"] is True
+        assert results[4]["target_intervals"] == {"foo": "monthly", "bar": "yearly"}
+        assert results[4]["state_churn"]["foo"]["changes"] == 4
+
+        # Runs 5..7 (weeks 5..7): foo counts 5, 6, 7 -> still monthly, no PRs opened.
+        for week in (5, 6, 7):
+            assert results[week]["changed"] == "false"
+            assert results[week]["pr_opened"] is False
+            assert results[week]["state_churn"]["foo"]["changes"] == week
+
+        # Run 8 (week 8, 8th change): foo reaches threshold (>= 8) -> weekly (PR #3).
+        assert results[8]["changed"] == "true"
+        assert results[8]["pr_opened"] is True
+        assert results[8]["target_intervals"] == {"foo": "weekly", "bar": "yearly"}
+        assert results[8]["state_churn"]["foo"]["changes"] == 8
+
+        # Runs 9..12: intervals stay weekly/yearly -> no extra PRs, counts continue to 12.
+        for week in (9, 10, 11, 12):
+            assert results[week]["changed"] == "false"
+            assert results[week]["pr_opened"] is False
+            assert results[week]["state_churn"]["foo"]["changes"] == week
+
+        assert results[-1]["total_prs"] == 3
+        assert results[-1]["target_intervals"] == {"foo": "weekly", "bar": "yearly"}
+
+    def test_counts_survive_when_open_pr_is_not_merged(self, tmp_path):
+        harness = CadenceRepoHarness(tmp_path)
+        start = datetime(2026, 1, 4)
+
+        # Bootstrap and merge initial PR so main tracks files/pkg-intervals.tsv.
+        r0 = harness.run_workflow(
+            start.strftime("%Y-%m-%d"),
+            {"foo": "1.0-1", "bar": "1.0-1"},
+            auto_merge_prs=True,
+        )
+        assert r0["total_prs"] == 1
+
+        # Subsequent runs leave any opened PR unmerged; counts must still reach 12
+        # and foo must become weekly on the PR branch without opening duplicate PRs.
+        for week in range(1, 13):
+            run_date = (start + timedelta(days=7 * week)).strftime("%Y-%m-%d")
+            last = harness.run_workflow(
+                run_date,
+                {"foo": f"1.{week}-1", "bar": "1.0-1"},
+                auto_merge_prs=False,
+            )
+
+        assert last["state_churn"]["foo"]["changes"] == 12
+        assert last["state_churn"]["foo"]["interval"] == "weekly"
+        # Only 1 new PR opened (at week 4, updated in place through week 12).
+        assert last["total_prs"] == 2
+        pr_intervals = _parse_intervals_text(
+            harness.read_branch_file("cadence/update-intervals-main", DEFAULT_INTERVALS_FILE)
+        )
+        assert pr_intervals == {"foo": "weekly", "bar": "yearly"}
+
+    def test_fallback_to_target_branch_when_state_branch_is_absent(self, tmp_path):
+        """Existing consumers with no cadence/state-* branch yet read counts from
+        target_branch on the first run and persist to the state branch thereafter."""
+        harness = CadenceRepoHarness(tmp_path)
+        harness.seed_target_files(
+            {
+                "files/pkg-versions.json": json.dumps(
+                    {"foo": {"version": "1.0-1", "last_seen": "2026-01-01"}}
+                )
+                + "\n",
+                "files/pkg-churn.json": json.dumps(
+                    {"foo": {"changes": 6, "window_start": "2026-01-01", "interval": "monthly"}}
+                )
+                + "\n",
+                DEFAULT_INTERVALS_FILE: (
+                    "# name\tinterval\t# maintained by reusable-pkg-cadence workflow — do not edit by hand\n"
+                    "foo\tmonthly\n"
+                ),
+            }
+        )
+        assert harness.branch_sha("cadence/state-main") is None
+
+        # Run 1: falls back to main (6 -> 7 changes), still monthly, no PR, creates state branch.
+        r1 = harness.run_workflow("2026-02-08", {"foo": "2.0-1"}, auto_merge_prs=True)
+        assert r1["changed"] == "false"
+        assert r1["pr_opened"] is False
+        assert r1["state_churn"]["foo"]["changes"] == 7
+        assert r1["state_versions"]["foo"]["version"] == "2.0-1"
+
+        # Run 2: restores 7 from state branch -> 8 changes -> promotes to weekly and opens PR.
+        r2 = harness.run_workflow("2026-02-15", {"foo": "3.0-1"}, auto_merge_prs=True)
+        assert r2["changed"] == "true"
+        assert r2["pr_opened"] is True
+        assert r2["state_churn"]["foo"]["changes"] == 8
+        assert r2["target_intervals"] == {"foo": "weekly"}
+
+    def test_unchanged_state_skips_noop_state_commit(self, tmp_path):
+        harness = CadenceRepoHarness(tmp_path)
+        r1 = harness.run_workflow("2026-03-01", {"foo": "1.0-1"}, auto_merge_prs=True)
+        r2 = harness.run_workflow("2026-03-01", {"foo": "1.0-1"}, auto_merge_prs=True)
+
+        assert r1["state_sha"] is not None
+        assert r2["state_sha"] == r1["state_sha"]
+        assert r2["changed"] == "false"
+        assert r2["total_prs"] == 1
+
+    def test_custom_target_branch_uses_matching_state_branch(self, tmp_path):
+        harness = CadenceRepoHarness(tmp_path, target_branch="release/v1")
+        r1 = harness.run_workflow("2026-03-01", {"foo": "1.0-1"}, auto_merge_prs=True)
+        r2 = harness.run_workflow("2026-03-08", {"foo": "2.0-1"}, auto_merge_prs=True)
+
+        assert r1["state_sha"] is not None
+        assert harness.branch_sha("cadence/state-release/v1") == r2["state_sha"]
+        assert harness.branch_sha("cadence/state-main") is None
+        assert r2["state_churn"]["foo"]["changes"] == 1
+        assert r2["changed"] == "false"
+
+    def test_restore_fails_loudly_when_origin_is_unreachable(self, tmp_path):
+        """A network/auth failure on git ls-remote must fail the step instead of
+        silently falling back to stale target_branch state."""
+        consumer = tmp_path / "consumer"
+        consumer.mkdir()
+        _git(consumer, "init", "-q")
+        _git(consumer, "remote", "add", "origin", str(tmp_path / "nonexistent.git"))
+
+        restore_script = _step_run("Restore cadence state")
+        res = subprocess.run(
+            ["bash", "-c", restore_script],
+            cwd=tmp_path,
+            env={**os.environ, "TARGET_BRANCH": "main"},
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode != 0
+
