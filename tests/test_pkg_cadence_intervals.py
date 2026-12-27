@@ -12,7 +12,7 @@ inputs, covering:
 
 * the bootstrap heuristics used before four weeks of churn data exist,
 * ``derive_interval`` thresholds once data is old enough (or ``force_reclassify``),
-* rolling-window reset and eviction of packages that left the image,
+* rolling-window expiry and eviction of packages that left the image,
 * change detection against the previous version snapshot,
 * the shape of the three files written back into the consumer checkout.
 
@@ -326,18 +326,31 @@ class TestChurnAccounting:
         assert "Changed since last snapshot: 0 packages" in result.stdout
         assert read_churn(tmp_path)["bash"]["changes"] == 0
 
-    def test_window_older_than_ninety_days_resets_the_count(self, tmp_path):
+    def test_only_change_dates_older_than_ninety_days_expire(self, tmp_path):
+        entry = churn_entry(3, days_ago(200))
+        entry["change_dates"] = [days_ago(91), days_ago(90), days_ago(7)]
+        run_classifier(
+            tmp_path,
+            {"bash": "5.3-1"},
+            versions={"bash": {"version": "5.2-1", "last_seen": days_ago(7)}},
+            churn={"bash": entry},
+        )
+        result = read_churn(tmp_path)["bash"]
+        assert result["change_dates"] == [days_ago(90), days_ago(7), TODAY]
+        assert result["changes"] == 3
+        assert result["window_start"] == days_ago(200)
+
+    def test_count_only_entry_is_spread_since_window_start(self, tmp_path):
         run_classifier(
             tmp_path,
             {"bash": "5.2-1"},
-            versions={"bash": {"version": "5.2-1", "last_seen": days_ago(120)}},
-            churn={"bash": churn_entry(11, days_ago(120), interval="weekly")},
+            versions={"bash": {"version": "5.2-1", "last_seen": days_ago(7)}},
+            churn={"bash": churn_entry(4, days_ago(120), interval="monthly")},
         )
         entry = read_churn(tmp_path)["bash"]
-        assert entry["changes"] == 0
-        assert entry["window_start"] == TODAY
-        # Window just reset, so there is no longer four weeks of data: interval holds.
-        assert read_intervals(tmp_path)["bash"] == "weekly"
+        # Spread over 120 days: the change 90 days ago is still inside the window.
+        assert entry["change_dates"] == [days_ago(90), days_ago(60), days_ago(30), TODAY]
+        assert entry["changes"] == 4
 
     def test_package_dropped_from_the_image_is_evicted_from_churn(self, tmp_path):
         run_classifier(
@@ -481,6 +494,13 @@ if args[:2] == ["pr", "create"]:
     )
     prs_path.write_text(json.dumps(prs), encoding="utf-8")
     print(f"https://github.com/example/consumer/pull/{number}")
+    sys.exit(0)
+
+if args[:2] == ["pr", "close"]:
+    for p in prs:
+        if p["number"] == int(args[2]):
+            p["state"] = "closed"
+    prs_path.write_text(json.dumps(prs), encoding="utf-8")
     sys.exit(0)
 
 sys.stderr.write(f"mock gh: unexpected args {args!r}\\n")
@@ -643,10 +663,13 @@ class CadenceRepoHarness:
 
             condition = step.get("if")
             if condition is not None:
-                assert condition == "steps.changes.outputs.changed == 'true'", (
+                expected = {
+                    f"steps.changes.outputs.changed == '{v}'": v for v in ("true", "false")
+                }
+                assert condition in expected, (
                     f"Unexpected step condition {condition!r} on {name!r}; update harness."
                 )
-                if step_outputs.get("changes", {}).get("changed") != "true":
+                if step_outputs.get("changes", {}).get("changed") != expected[condition]:
                     continue
 
             step_env = dict(base_env)
@@ -791,6 +814,39 @@ class TestMultiRunStatePersistence:
 
         assert results[-1]["total_prs"] == 3
         assert results[-1]["target_intervals"] == {"foo": "weekly", "bar": "yearly"}
+
+    def test_weekly_changer_stays_weekly_past_the_ninety_day_window(self, tmp_path):
+        harness = CadenceRepoHarness(tmp_path)
+        start = datetime(2026, 1, 4)
+
+        results = []
+        for week in range(27):
+            run_date = (start + timedelta(days=7 * week)).strftime("%Y-%m-%d")
+            results.append(harness.run_workflow(run_date, {"foo": f"1.{week}-1"}))
+
+        assert [r["target_intervals"]["foo"] for r in results[8:]] == ["weekly"] * 19
+        # 90 days holds the 13 most recent weekly changes.
+        assert results[-1]["state_churn"]["foo"]["changes"] == 13
+        assert results[-1]["total_prs"] == 2
+
+    def test_open_pr_is_closed_when_intervals_return_to_target(self, tmp_path):
+        harness = CadenceRepoHarness(tmp_path)
+        harness.run_workflow("2026-01-04", {"foo": "1.0-1"})
+        # Forced reclassification with no churn proposes monthly -> yearly.
+        opened = harness.run_workflow(
+            "2026-01-11", {"foo": "1.0-1"}, auto_merge_prs=False, force_reclassify="true"
+        )
+        assert opened["pr_opened"] is True
+        # Two changes derive monthly again, which is what main already has.
+        harness.run_workflow(
+            "2026-01-18", {"foo": "2.0-1"}, auto_merge_prs=False, force_reclassify="true"
+        )
+        assert harness.prs()[-1]["state"] == "open"  # quarterly: still differs
+        back = harness.run_workflow(
+            "2026-01-25", {"foo": "3.0-1"}, auto_merge_prs=False, force_reclassify="true"
+        )
+        assert back["changed"] == "false"
+        assert [p["state"] for p in harness.prs()] == ["merged", "closed"]
 
     def test_counts_survive_when_open_pr_is_not_merged(self, tmp_path):
         harness = CadenceRepoHarness(tmp_path)
