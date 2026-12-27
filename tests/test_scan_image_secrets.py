@@ -77,3 +77,11 @@ def test_no_secret_reports_nothing(tmp_path):
 def test_secrets_found_is_an_action_output():
     outputs = yaml.safe_load(ACTION.read_text())["outputs"]
     assert outputs["secrets-found"]["value"] == "${{ steps.summarize-cves.outputs.secrets-found }}"
+
+
+def test_every_secret_gets_its_own_row(tmp_path):
+    results = [_secret("/etc/app.env"), _secret("/etc/app.env")]
+    stdout, _, summary = _summarize(tmp_path, results)
+    assert "::warning::2 possible secret(s) detected" in stdout
+    assert summary.count("| CRITICAL | `example-rule` | `/etc/app.env` |") == 2
+    assert "A row that names the image or archive itself means an `ENV` line." in summary

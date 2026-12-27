@@ -72,12 +72,12 @@ else:
     trivy = json.loads(trivy_results_path.read_text(encoding="utf-8"))
 seen = set()
 critical_entries = []
-secrets = []
+found = []
 for result in trivy.get("Results", []) or []:
     target = result.get("Target", "")
     for secret in result.get("Secrets", []) or []:
         # Keep only where and what kind: Match and Code can hold the secret itself.
-        secrets.append(
+        found.append(
             (
                 normalize_severity(secret.get("Severity")),
                 str(secret.get("RuleID", "")),
@@ -145,7 +145,7 @@ with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
     output.write(f"issue-title={issue_title}\n")
     output.write(f"findings-file={findings_path}\n")
     output.write(f"os-packages-scanned={"true" if os_packages_scanned else "false"}\n")
-    output.write(f"secrets-found={"true" if secrets else "false"}\n")
+    output.write(f"secrets-found={"true" if found else "false"}\n")
 
 if not os_packages_scanned:
     family_label = os_family or "not detected"
@@ -164,9 +164,9 @@ if not os_packages_scanned:
                 "the image is clean.\n"
             )
 
-if secrets:
+if found:
     print(
-        f"::warning::{len(secrets)} possible secret(s) detected in {display_ref}. "
+        f"::warning::{len(found)} possible secret(s) detected in {display_ref}. "
         "See the job summary for the rule and file; revoke any real credential."
     )
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -178,10 +178,11 @@ if secrets:
         with Path(summary_path).open("a", encoding="utf-8") as summary:
             summary.write(
                 "### :warning: Possible secrets in the image\n\n"
-                "The values are not shown here. Anyone who can pull the image can read them.\n\n"
+                "The values are not shown here. Anyone who can pull the image can read them. "
+                "A row that names the image or archive itself means an `ENV` line.\n\n"
                 "| Severity | Rule | File |\n| --- | --- | --- |\n"
             )
-            for severity, rule, target in sorted(set(secrets)):
+            for severity, rule, target in sorted(found):
                 summary.write(f"| {severity} | `{cell(rule)}` | `{cell(target)}` |\n")
 
 if total_cves:
