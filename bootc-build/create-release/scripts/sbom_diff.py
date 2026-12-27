@@ -74,11 +74,14 @@ def is_semver(v: str | None) -> bool:
 
 def load_pkg_map(sbom_path: str) -> dict[str, dict]:
     """
-    Build {name -> {ver, spdxid}} from an SPDX 2.3 JSON file.
+    Build {name -> {ver, spdxid, entries}} from an SPDX 2.3 JSON file.
 
     For packages with multiple entries (e.g. linux kernel in BST SBOMs), prefer:
       1. Semver over short-SHA
       2. Any version over None
+
+    "entries" keeps every entry of that name, best first, so spdxid_filter can
+    choose another one.
     """
     with open(sbom_path, encoding="utf-8") as f:
         sbom = json.load(f)
@@ -97,7 +100,7 @@ def load_pkg_map(sbom_path: str) -> dict[str, dict]:
     pkgs: dict[str, dict] = {}
     for name, entries in multi.items():
         entries.sort(key=lambda e: (0 if is_semver(e["ver"]) else 1 if e["ver"] else 2))
-        pkgs[name] = entries[0]
+        pkgs[name] = {**entries[0], "entries": entries}
 
     return pkgs
 
@@ -110,6 +113,19 @@ def count_packages(sbom_path: str) -> int:
 
 # ── Notable extraction ────────────────────────────────────────────────────────
 
+def _select_entry(
+    pkg_map: dict | None, name: str, spdxid_filter: str | None
+) -> dict | None:
+    """Return the best entry for name whose SPDXID contains spdxid_filter."""
+    entry = (pkg_map or {}).get(name)
+    if entry is None or not spdxid_filter:
+        return entry
+    for candidate in entry.get("entries", [entry]):
+        if spdxid_filter in candidate.get("spdxid", ""):
+            return candidate
+    return None
+
+
 def extract_notable(
     curr_map: dict,
     prev_map: dict | None,
@@ -121,20 +137,16 @@ def extract_notable(
         label        = spec.get("label", sbom_name)
         spdxid_filter = spec.get("spdxid_filter")
 
-        if sbom_name not in curr_map:
-            continue
-
-        entry = curr_map[sbom_name]
         # Optional SPDXID substring filter for disambiguation (e.g. kernel in BST SBOMs)
-        if spdxid_filter and spdxid_filter not in entry.get("spdxid", ""):
-            # Try to find a matching entry by walking the raw map again
-            # (we collapsed to one entry per name above; skip if filter doesn't match)
+        entry = _select_entry(curr_map, sbom_name, spdxid_filter)
+        if entry is None:
             continue
 
         ver = entry["ver"]
         prev_ver: str | None = None
-        if prev_map and sbom_name in prev_map:
-            pv = prev_map[sbom_name]["ver"]
+        prev_entry = _select_entry(prev_map, sbom_name, spdxid_filter)
+        if prev_entry:
+            pv = prev_entry["ver"]
             if pv != ver:
                 prev_ver = pv
 
