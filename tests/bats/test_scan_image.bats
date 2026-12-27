@@ -15,6 +15,7 @@
 #   - Severity normalization from CVSS numeric scores
 #   - Empty vulnerabilities array
 #   - Multiple Result blocks are merged
+#   - Secret findings → warning and job summary, without the secret value
 #   - Unsupported OS (Trivy family "none", e.g. Hummingbird) → OS-packages-not-scanned warning
 
 # ── Shared summarize logic (verbatim from action.yml summarize-cves step) ────
@@ -71,8 +72,18 @@ else:
     trivy = json.loads(trivy_results_path.read_text(encoding="utf-8"))
 seen = set()
 critical_entries = []
+found = []
 for result in trivy.get("Results", []) or []:
     target = result.get("Target", "")
+    for secret in result.get("Secrets", []) or []:
+        # Keep only where and what kind: Match and Code can hold the secret itself.
+        found.append(
+            (
+                normalize_severity(secret.get("Severity")),
+                str(secret.get("RuleID", "")),
+                str(target),
+            )
+        )
     for vuln in result.get("Vulnerabilities", []) or []:
         cve_id = vuln.get("VulnerabilityID", "")
         if not cve_id.startswith("CVE-"):
@@ -134,6 +145,7 @@ with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
     output.write(f"issue-title={issue_title}\n")
     output.write(f"findings-file={findings_path}\n")
     output.write(f"os-packages-scanned={"true" if os_packages_scanned else "false"}\n")
+    output.write(f"secrets-found={"true" if found else "false"}\n")
 
 if not os_packages_scanned:
     family_label = os_family or "not detected"
@@ -151,6 +163,27 @@ if not os_packages_scanned:
                 "Only language packages were scanned. An empty CVE list here does **not** mean "
                 "the image is clean.\n"
             )
+
+if found:
+    print(
+        f"::warning::{len(found)} possible secret(s) detected in {display_ref}. "
+        "See the job summary for the rule and file; revoke any real credential."
+    )
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        # File names come from the image, so keep each one inside its table cell.
+        def cell(value):
+            return "".join(c if c.isprintable() and c not in "`|" else "?" for c in value)
+
+        with Path(summary_path).open("a", encoding="utf-8") as summary:
+            summary.write(
+                "### :warning: Possible secrets in the image\n\n"
+                "The values are not shown here. Anyone who can pull the image can read them. "
+                "A row that names the image or archive itself means an `ENV` line.\n\n"
+                "| Severity | Rule | File |\n| --- | --- | --- |\n"
+            )
+            for severity, rule, target in sorted(found):
+                summary.write(f"| {severity} | `{cell(rule)}` | `{cell(target)}` |\n")
 
 if total_cves:
     print(f"::warning::{total_cves} CVE(s) detected in {display_ref}")
@@ -572,4 +605,20 @@ EOF2
   [ "$status" -eq 0 ]
   [[ "$output" != *"OS packages not scanned"* ]]
   [ "$(get_output os-packages-scanned)" = "true" ]
+}
+
+@test "secret finding → warning and job summary, value never printed" {
+  export GITHUB_STEP_SUMMARY="${TEST_TMP}/step_summary"
+  cat > trivy-results.json <<'EOF2'
+{"Results": [{"Target": "/etc/app.env", "Class": "secret", "Secrets": [
+  {"RuleID": "example-rule", "Severity": "CRITICAL", "Match": "DO-NOT-PRINT"}
+]}]}
+EOF2
+  run bash -c "$SUMMARIZE_LOGIC"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::1 possible secret(s) detected"* ]]
+  [[ "$output" != *"DO-NOT-PRINT"* ]]
+  [ "$(get_output secrets-found)" = "true" ]
+  grep -q "/etc/app.env" "$GITHUB_STEP_SUMMARY"
+  ! grep -q "DO-NOT-PRINT" "$GITHUB_STEP_SUMMARY"
 }
