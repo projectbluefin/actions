@@ -31,10 +31,10 @@ name: Reusable — Update package cadence intervals
 # it from bootstrap heuristics and opens a PR. Merge that PR. Subsequent runs
 # replace heuristics with observed churn data after 4+ weeks of history.
 #
-# Files maintained in the consumer repo:
-#   files/pkg-versions.json  — last-seen version per package (snapshot)
-#   files/pkg-churn.json     — rolling change counts (90-day window, the memory)
-#   files/pkg-intervals.tsv  — derived intervals, consumed at build time
+# Files maintained in the consumer repo (state branch cadence/state-<target_branch>,
+# with fallback to <target_branch> when absent):
+#   files/pkg-versions.json, files/pkg-churn.json — snapshot & 90-day churn counts
+#   files/pkg-intervals.tsv — derived intervals, PR'd to <target_branch> on change
 #
 # The bootc-build/apply-pkg-intervals action in reusable-build.yml reads
 # files/pkg-intervals.tsv automatically — no Containerfile changes needed.
@@ -99,6 +99,28 @@ jobs:
           ref: ${{ inputs.target_branch }}
           token: ${{ steps.app-token.outputs.token }}
           path: consumer
+
+      - name: Restore cadence state
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          set -euo pipefail
+          cd consumer
+          STATE_BRANCH="cadence/state-${TARGET_BRANCH}"
+          state_ref="$(git ls-remote --heads origin "refs/heads/${STATE_BRANCH}")"
+          if [ -n "$state_ref" ]; then
+            git fetch --depth=1 origin "refs/heads/${STATE_BRANCH}:refs/remotes/origin/${STATE_BRANCH}"
+            mkdir -p files
+            if git cat-file -e "refs/remotes/origin/${STATE_BRANCH}:files/pkg-versions.json" 2>/dev/null; then
+              git show "refs/remotes/origin/${STATE_BRANCH}:files/pkg-versions.json" > files/pkg-versions.json
+            fi
+            if git cat-file -e "refs/remotes/origin/${STATE_BRANCH}:files/pkg-churn.json" 2>/dev/null; then
+              git show "refs/remotes/origin/${STATE_BRANCH}:files/pkg-churn.json" > files/pkg-churn.json
+            fi
+            echo "Restored cadence state from ${STATE_BRANCH}"
+          else
+            echo "No state branch ${STATE_BRANCH}; falling back to ${TARGET_BRANCH}"
+          fi
 
       - name: Query installed RPMs from stable image
         run: |
@@ -207,18 +229,61 @@ jobs:
           print(f"Written {len(current)} entries to {INTERVALS_FILE}")
           EOF
 
+      - name: Save cadence state
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          set -euo pipefail
+          cd consumer
+          git config user.name "bluefin-ghost-arc[bot]"
+          git config user.email "bluefin-ghost-arc[bot]@users.noreply.github.com"
+
+          STATE_BRANCH="cadence/state-${TARGET_BRANCH}"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          TMP_INDEX="${TMP_DIR}/index"
+
+          versions_blob="$(git hash-object -w files/pkg-versions.json)"
+          churn_blob="$(git hash-object -w files/pkg-churn.json)"
+
+          GIT_INDEX_FILE="$TMP_INDEX" git update-index --add --cacheinfo "100644,${versions_blob},files/pkg-versions.json"
+          GIT_INDEX_FILE="$TMP_INDEX" git update-index --add --cacheinfo "100644,${churn_blob},files/pkg-churn.json"
+          tree_sha="$(GIT_INDEX_FILE="$TMP_INDEX" git write-tree)"
+
+          if git rev-parse --verify --quiet "refs/remotes/origin/${STATE_BRANCH}" >/dev/null; then
+            parent_sha="$(git rev-parse "refs/remotes/origin/${STATE_BRANCH}")"
+            parent_tree="$(git rev-parse "${parent_sha}^{tree}")"
+            if [ "$tree_sha" = "$parent_tree" ]; then
+              echo "Cadence state unchanged on ${STATE_BRANCH}; skipping push"
+              exit 0
+            fi
+            commit_sha="$(git commit-tree "$tree_sha" -p "$parent_sha" -m "chore(cadence): save pkg churn state" -m "Signed-off-by: bluefin-ghost-arc[bot] <bluefin-ghost-arc[bot]@users.noreply.github.com>")"
+          else
+            commit_sha="$(git commit-tree "$tree_sha" -m "chore(cadence): save pkg churn state" -m "Signed-off-by: bluefin-ghost-arc[bot] <bluefin-ghost-arc[bot]@users.noreply.github.com>")"
+          fi
+
+          git push origin "${commit_sha}:refs/heads/${STATE_BRANCH}"
+          echo "Saved cadence state to ${STATE_BRANCH}"
+
       - name: Check for interval changes
         id: changes
+        env:
+          INTERVALS_FILE: ${{ inputs.intervals_file }}
+          TARGET_REPO: ${{ inputs.repo }}
         run: |
+          set -euo pipefail
           cd consumer
-          # pkg-churn.json changes every run; only open a PR when
-          # pkg-intervals.tsv changes — that's what the build actually reads.
-          if git diff --quiet "${{ inputs.intervals_file }}"; then
+          # pkg-churn.json and pkg-versions.json are saved to the cadence state
+          # branch on every run; only open a PR when pkg-intervals.tsv changes —
+          # that's what the build actually reads.
+          intervals_status="$(git status --porcelain -uall -- "${INTERVALS_FILE}")"
+          if [ -z "$intervals_status" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "No interval changes for ${{ inputs.repo }}"
+            echo "No interval changes for ${TARGET_REPO}"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            git diff --stat "${{ inputs.intervals_file }}"
+            git status --short -uall -- "${INTERVALS_FILE}"
+            git diff --stat -- "${INTERVALS_FILE}"
           fi
 
       - name: Commit cadence files and open a PR
