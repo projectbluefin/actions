@@ -202,3 +202,40 @@ class TestDiffSboms:
         assert diff["changed_count"] == 0
         assert diff["added_count"] == 0
         assert diff["removed_count"] == 0
+
+
+# ── main: empty placeholder SBOMs ─────────────────────────────────────────────
+
+class TestEmptySbom:
+    """reusable-release.yml publishes an SBOM with no packages when Syft fails."""
+
+    def _run(self, tmp_path, monkeypatch, current, previous):
+        output = tmp_path / "versions.json"
+        monkeypatch.setattr("sys.argv", [
+            "sbom_diff.py", "--current", str(current), "--previous", str(previous),
+            "--notable-packages", NOTABLE_JSON, "--output", str(output),
+        ])
+        sbom_diff.main()
+        return json.loads(output.read_text(encoding="utf-8"))
+
+    @pytest.fixture
+    def empty_sbom(self, tmp_path):
+        path = tmp_path / "empty.spdx.json"
+        path.write_text(json.dumps({"spdxVersion": "SPDX-2.3", "packages": []}), encoding="utf-8")
+        return path
+
+    def test_empty_current_does_not_report_every_package_removed(self, tmp_path, monkeypatch, empty_sbom):
+        versions = self._run(tmp_path, monkeypatch, empty_sbom, PREVIOUS_SBOM)
+        assert versions["has_prev"] is False
+        assert versions["diff"]["removed_count"] == 0
+        assert versions["total_packages"] == 0
+
+    def test_empty_previous_is_not_a_baseline(self, tmp_path, monkeypatch, empty_sbom):
+        versions = self._run(tmp_path, monkeypatch, CURRENT_SBOM, empty_sbom)
+        assert versions["has_prev"] is False
+        assert versions["total_packages"] > 0
+
+    def test_two_real_sboms_are_still_compared(self, tmp_path, monkeypatch):
+        versions = self._run(tmp_path, monkeypatch, CURRENT_SBOM, PREVIOUS_SBOM)
+        assert versions["has_prev"] is True
+        assert versions["diff"]["removed_count"] > 0
