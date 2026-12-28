@@ -608,7 +608,8 @@ shown and attached exactly as before.
 **Empty SBOMs:** `reusable-release.yml` hands over an SBOM with no packages when generation fails.
 `sbom_diff.py` skips the package diff when either the current or the previous SBOM is empty, so the
 notes never claim that every package was removed or that nothing changed. When the current SBOM is
-empty the notes say the package list is not available.
+empty the notes say the package list is not available, and the supply chain section stops promising a
+full SBOM (`render_notes.py` `_section_supply_chain`).
 
 ### Supply chain verification section (user-facing)
 

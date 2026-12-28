@@ -303,6 +303,7 @@ class TestSectionSupplyChain:
             cert_regexp="^https://github\\.com/projectbluefin/",
             sbom_filename="bluefin.spdx.json",
             docs_url="https://docs.projectbluefin.io/changelogs",
+            total=423,
         )
         defaults.update(kwargs)
         return render_notes._section_supply_chain(**defaults)
@@ -314,6 +315,20 @@ class TestSectionSupplyChain:
     def test_contains_digest(self):
         md = self._call()
         assert "sha256:abc123def456" in md
+
+    def test_full_sbom_is_promised_when_packages_exist(self):
+        md = self._call()
+        assert "ships a full SPDX-JSON SBOM" in md
+        assert "The SBOM is also attached to this release" in md
+
+    def test_empty_sbom_is_not_promised(self):
+        md = self._call(total=0)
+        assert "ships a full" not in md
+        assert "The SBOM is also" not in md
+        assert "The SBOM (" not in md
+        assert "lists no packages" in md
+        # Signature verification does not depend on the package list.
+        assert "cosign verify" in md
 
     def test_contains_cosign_command(self):
         md = self._call()
@@ -413,6 +428,7 @@ class TestSupplyChainCollapsed:
             cert_regexp="^https://github.com/",
             sbom_filename="bluefin.spdx.json",
             docs_url="https://docs.projectbluefin.io/changelogs",
+            total=423,
         )
         assert "<details>" in md
         assert "</details>" in md
@@ -427,6 +443,7 @@ class TestSupplyChainCollapsed:
             cert_regexp="^https://github.com/",
             sbom_filename="bluefin.spdx.json",
             docs_url="https://docs.projectbluefin.io/changelogs",
+            total=423,
         )
         assert "cosign verify" in md
         assert "oras discover" in md
