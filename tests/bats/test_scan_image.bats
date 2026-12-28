@@ -20,9 +20,9 @@
 
 # ── Shared summarize logic (verbatim from action.yml summarize-cves step) ────
 
-SUMMARIZE_LOGIC='
+SUMMARIZE_LOGIC=$(cat <<'SNIPPET_EOF'
 set -euo pipefail
-python3 <<'"'"'PY'"'"'
+python3 <<'PY'
 import json
 import os
 import sys
@@ -61,6 +61,9 @@ scan_date = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 counts = defaultdict(int)
 trivy_results_path = Path("trivy-results.json")
 if not trivy_results_path.exists():
+    # Trivy crashed before producing output (e.g. DB missing CPE indices for this OS).
+    # Fail closed: a missing results file means the scan is untrusted, not "clean".
+    # See https://github.com/aquasecurity/trivy-db/issues/435
     print(
         "::error::Trivy scan failed — trivy-results.json not found. "
         "The scan likely crashed (e.g. DB missing CPE indices for this OS). "
@@ -140,12 +143,12 @@ findings_path.write_text(
 )
 
 with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-    output.write(f"cves-found={"true" if total_cves else "false"}\n")
-    output.write(f"critical-cves-found={"true" if critical_entries else "false"}\n")
+    output.write(f"cves-found={'true' if total_cves else 'false'}\n")
+    output.write(f"critical-cves-found={'true' if critical_entries else 'false'}\n")
     output.write(f"issue-title={issue_title}\n")
     output.write(f"findings-file={findings_path}\n")
-    output.write(f"os-packages-scanned={"true" if os_packages_scanned else "false"}\n")
-    output.write(f"secrets-found={"true" if found else "false"}\n")
+    output.write(f"os-packages-scanned={'true' if os_packages_scanned else 'false'}\n")
+    output.write(f"secrets-found={'true' if found else 'false'}\n")
 
 if not os_packages_scanned:
     family_label = os_family or "not detected"
@@ -190,7 +193,8 @@ if total_cves:
 else:
     print(f"No CVEs detected in {display_ref}")
 PY
-'
+SNIPPET_EOF
+)
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 

@@ -2,8 +2,8 @@
 # Tests for the push-image action's push-with-retry shell step.
 #
 # The shell logic lives inline in bootc-build/push-image/action.yml.
-# We extract it here verbatim (PUSH_SCRIPT) so any edit to the action
-# that changes testable behavior must also update this file.
+# PUSH_LOGIC is a verbatim copy of the step, so any edit to the action must also
+# update this file; tests/test_inline_step_copies_sync.py fails until it does.
 #
 # Covers:
 #   - Registry path lowercasing
@@ -23,12 +23,13 @@
 
 # ── Shared push logic (verbatim from action.yml push step) ───────────────────
 
-PUSH_LOGIC='
+PUSH_LOGIC=$(cat <<'SNIPPET_EOF'
 set -euo pipefail
 
 REGISTRY_LOWER="${REGISTRY,,}/${GITHUB_REPOSITORY_OWNER,,}"
 echo "registry-path=${REGISTRY_LOWER}" >> "$GITHUB_OUTPUT"
 
+# Determine default tag (first tag if not specified)
 read -r -a TAG_ARRAY <<< "${TAGS}"
 if [[ ${#TAG_ARRAY[@]} -eq 0 ]]; then
   echo "::error::At least one tag must be provided"
@@ -46,6 +47,12 @@ while true; do
   attempt=$((attempt + 1))
   rm -f "${DIGEST_FILE}"
 
+  # sudo required: build-ghcr runs as root, so the image is in root's
+  # container storage (/var/lib/containers/storage).  Rootless buildah
+  # cannot see root's storage; sudo makes it visible.
+  # --authfile uses the same explicit path as sudo podman login above,
+  # bypassing XDG_RUNTIME_DIR which is inaccessible to sudo on Ubuntu 24.04.
+  # --retry-delay requires buildah >= 1.28 (ubuntu-24.04 ships 1.35+)
   # Test the push itself: under `set -e` a bare failing push would end the
   # step here and the retry below would never run.
   if sudo buildah push \
@@ -79,6 +86,7 @@ done
 DIGEST=$(<"${DIGEST_FILE}")
 echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
+# Server-side copy for all alias tags (no re-upload)
 for tag in "${TAG_ARRAY[@]}"; do
   if [[ "${tag}" != "${DEFAULT_TAG}" ]]; then
     skopeo copy \
@@ -86,7 +94,8 @@ for tag in "${TAG_ARRAY[@]}"; do
       "docker://${REGISTRY_LOWER}/${IMAGE_NAME}:${tag}"
   fi
 done
-'
+SNIPPET_EOF
+)
 
 # Mock buildah that records its args (when BUILDAH_CALL_LOG is set) and writes
 # PUSHED_DIGEST to the --digestfile path.

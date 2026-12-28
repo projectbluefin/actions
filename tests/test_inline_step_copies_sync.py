@@ -1,12 +1,14 @@
 """Bats copies of inline action steps must stay byte-identical to the actions.
 
-Four bats suites test inline `run:` blocks of composite actions by copying
+Six bats suites test inline `run:` blocks of composite actions by copying
 each block into a quoted heredoc, and their headers call the copies verbatim:
 
 * `test_preflight.bats`              -> bootc-build/preflight/action.yml
 * `test_validate_pr_title.bats`      -> .github/actions/validate-pr-title/action.yml
 * `test_discord_release_notify.bats` -> .github/actions/discord-release-notify/action.yml
 * `test_setup_runner.bats`           -> bootc-build/setup-runner/action.yml
+* `test_push_image.bats`             -> bootc-build/push-image/action.yml
+* `test_scan_image.bats`             -> bootc-build/scan-image/action.yml
 
 Nothing compared them, so an edit to the action alone would leave the suite
 testing logic the action no longer runs (what happened to create-release in
@@ -36,6 +38,8 @@ COPIES = [
     ("test_discord_release_notify.bats", "SNIPPET", ".github/actions/discord-release-notify/action.yml", "Post release card to Discord"),
     ("test_setup_runner.bats", "VALIDATION_LOGIC", "bootc-build/setup-runner/action.yml", "Validate native overlay inputs"),
     ("test_setup_runner.bats", "NATIVE_OVERLAY_LOGIC", "bootc-build/setup-runner/action.yml", "Configure native rootful overlay storage"),
+    ("test_push_image.bats", "PUSH_LOGIC", "bootc-build/push-image/action.yml", "Push image with retry and skopeo copy for aliases"),
+    ("test_scan_image.bats", "SUMMARIZE_LOGIC", "bootc-build/scan-image/action.yml", "Summarize CVE findings"),
 ]
 
 # Heredocs that are deliberately not verbatim: (bats file, heredoc variable).
