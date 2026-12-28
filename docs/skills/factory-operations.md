@@ -4,6 +4,7 @@ description: Use when configuring production approval or automated verification 
 metadata:
   type: reference
   context7-sources:
+    - /websites/gnu_software_bash_manual_html_node
     - /renovatebot/renovate
     - /websites/github_en_rest
 ---
@@ -186,6 +187,12 @@ falls below the success-rate threshold.
 Archived repositories are not active health/drift targets. The archived-only
 package-cadence caller is retired; `reusable-pkg-cadence.yml` remains available
 for explicit active consumers, independently of registry cleanup.
+
+Keep `set -euo pipefail` before the package query. The classifier removes
+absent packages from saved history, so a failed query must stop the job even
+when `sort` succeeds on partial output. When changing this pipeline, run
+`python3 -m pytest tests/test_pkg_cadence_intervals.py -k failed_package_query`
+to check both empty and partial output under the default Actions shell.
 
 ### Alerting behavior
 

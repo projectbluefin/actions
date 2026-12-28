@@ -898,3 +898,26 @@ class TestMultiRunStatePersistence:
         )
         assert res.returncode != 0
 
+
+@pytest.mark.parametrize("partial_output", ["", "bash\t5.2-1\n"], ids=["no-output", "partial-output"])
+def test_failed_package_query_stops_the_run(tmp_path, partial_output):
+    """A failed query must not reach the classifier, which evicts absent packages."""
+    podman = tmp_path / "podman"
+    podman.write_text(
+        f"#!/bin/bash\n[[ $1 == pull ]] && exit 0\nprintf '{partial_output}'\nexit 125\n",
+        encoding="utf-8",
+    )
+    podman.chmod(0o755)
+    script = _step_run("Query installed RPMs from stable image")
+    assert CURRENT_PKGS_PATH in script
+    script = script.replace(CURRENT_PKGS_PATH, str(tmp_path / "current-pkgs.tsv"))
+    script = script.replace("${{ inputs.image }}", "example/image:stable")
+
+    # GitHub runs a step that sets no shell with bash -e, without pipefail.
+    result = subprocess.run(
+        ["bash", "-e", "-c", script],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 125, result.stdout + result.stderr
