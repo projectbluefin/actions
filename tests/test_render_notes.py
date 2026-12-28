@@ -253,6 +253,30 @@ class TestOverflowGuard:
         assert len(body) <= 520, f"Trimmed body must be within max_chars (got {len(body)})"
         assert len(full) > len(body), "Full notes must be longer than the trimmed body"
 
+    def test_overflow_link_points_at_the_release_asset(self, tmp_path):
+        """A relative link resolves under /releases/tag/ and answers 404."""
+        import json, sys
+        argv, output_path, _ = self._make_argv(tmp_path, max_chars=10_000)
+        versions_path = tmp_path / "versions.json"
+        versions = json.loads(versions_path.read_text())
+        versions["has_prev"] = True
+        versions["diff"]["changed_count"] = 500
+        versions["diff"]["changed"] = [
+            {"name": f"pkg-{i}", "prev": "1.0", "curr": "1.1"} for i in range(500)
+        ]
+        versions_path.write_text(json.dumps(versions))
+        old_argv = sys.argv
+        sys.argv = argv
+        try:
+            render_notes.main()
+        finally:
+            sys.argv = old_argv
+        body = open(output_path).read()
+        assert (
+            "[`release-notes-full.md`](https://github.com/example/img/releases/"
+            "download/2026-06-01-abc1234/release-notes-full.md)"
+        ) in body
+
     def test_overflow_body_stays_under_github_limit(self, tmp_path):
         import os, sys
         argv, output_path, overflow_path = self._make_argv(tmp_path, extra_sbom_pkgs=3000)

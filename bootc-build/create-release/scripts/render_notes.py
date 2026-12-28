@@ -542,9 +542,12 @@ def main() -> None:
         )
 
         asset_ref = os.path.basename(args.overflow_file)
+        # Absolute URL: a release page resolves a relative link against
+        # /releases/tag/, where the asset does not exist.
+        asset_url = f"https://github.com/{args.repo}/releases/download/{args.tag}/{asset_ref}"
         overflow_note = (
             f"_The full package diff details exceed GitHub's release-body limit. "
-            f"They are attached as [`{asset_ref}`]({asset_ref})._\n"
+            f"They are attached as [`{asset_ref}`]({asset_url})._\n"
         )
         compact_sections = [
             _section_card(args.tag, args.repo, skip=args.skip_card),

@@ -657,6 +657,7 @@ The action guards against this automatically:
 - If over **120,000 chars**, the full notes are written to `release-notes-full.md`
   and attached to the release as an asset; the release body is trimmed to a compact
   summary (header + key components + supply chain section) with a pointer to the asset.
+  The pointer is an absolute `/releases/download/` URL, because a relative link on a release page is a 404.
 - If even the compact body would overflow (extremely unlikely), it is hard-truncated at 120,000 chars.
 
 This was triggered by the first dakota stable promotion after a 12-day gap (~3,000 packages in the SBOM).
