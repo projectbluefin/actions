@@ -648,6 +648,9 @@ All install via `brew install cosign oras slsa-verifier`.
 ]
 ```
 
+`spdxid_filter` is a substring match on the SPDX ID. It picks the matching entry in both the current
+and the previous SBOM when several share one name. The component is omitted when no entry matches.
+
 ### Release body size limit
 
 GitHub enforces a hard 125,000-character limit on release bodies (HTTP 422 if exceeded).

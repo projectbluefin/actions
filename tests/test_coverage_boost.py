@@ -123,6 +123,25 @@ class TestExtractNotableWithSpdxFilter:
         result = sd.extract_notable(self._curr_map(), None, spec)
         assert result == []
 
+    def test_spdxid_filter_selects_among_entries_with_the_same_name(self, tmp_path):
+        """The filter picks its entry in both SBOMs, wherever it is listed."""
+        def pkg_map(filename, kernel):
+            path = tmp_path / filename
+            path.write_text(json.dumps({"packages": [
+                {"name": "linux", "versionInfo": "6.1.0", "SPDXID": "SPDXRef-linux-headers"},
+                {"name": "linux", "versionInfo": kernel, "SPDXID": "SPDXRef-components-linux.bst"},
+            ]}))
+            return sd.load_pkg_map(str(path))
+
+        spec = [{"sbom_name": "linux", "label": "Kernel",
+                 "spdxid_filter": "components-linux.bst"}]
+        result = sd.extract_notable(
+            pkg_map("curr.json", "6.14.9"), pkg_map("prev.json", "6.14.8"), spec
+        )
+        assert result == [
+            {"name": "Kernel", "version": "6.14.9", "prev": "6.14.8", "changed": True}
+        ]
+
     def test_no_spdxid_filter_includes_package(self):
         spec = [{"sbom_name": "bash", "label": "Bash"}]
         result = sd.extract_notable(self._curr_map(), None, spec)
