@@ -43,9 +43,10 @@ if args[0] == "apt":
         root = pathlib.Path(os.environ["SYSTEM"])
         (root / "var/cache/apt/archives/tool.deb").write_text("package")
         lists = root / "var/lib/apt/lists"
-        (lists / "mirror_main_binary-amd64_Packages").write_text("index")
-        digest = hashlib.sha256(b"index").hexdigest()
-        (lists / "mirror_InRelease").write_text(f"SHA256:\\n {digest} 5 main/binary-amd64/Packages\\n")
+        index = f"Package: tool\\nSHA256: {hashlib.sha256(b'package').hexdigest()}\\n"
+        (lists / "mirror_main_binary-amd64_Packages").write_text(index)
+        digest = hashlib.sha256(index.encode()).hexdigest()
+        (lists / "mirror_InRelease").write_text(f"SHA256:\\n {digest} {len(index)} main/binary-amd64/Packages\\n")
     sys.exit(0)
 sys.exit(subprocess.call(args))
 ''')
@@ -155,12 +156,14 @@ def compress_stage_index(env, content):
 def test_compressed_index_verifies_against_signed_uncompressed_entry(runner):
     env, run, calls = runner
     system = prime_hit(env, run, "native")
-    compress_stage_index(env, b"index")
+    index = Path(env["APT_CACHE_DIR"]) / "lists/mirror_main_binary-amd64_Packages"
+    compress_stage_index(env, index.read_bytes())
     result = run(APT_CACHE_HIT="true", FAIL_UPDATE="true")
     assert result.returncode == 0, result.stderr
     apt = [c for c in calls() if c[0] == "apt"]
     assert len(apt) == 1 and "--no-download" in apt[0] and "update" not in apt[0]
     assert (system / "var/lib/apt/lists/mirror_main_binary-amd64_Packages.gz").exists()
+    assert (system / "var/cache/apt/archives/tool.deb").exists()
 
 
 def test_tampered_compressed_index_falls_back_to_online_path(runner):
@@ -172,6 +175,35 @@ def test_tampered_compressed_index_falls_back_to_online_path(runner):
     assert not any("--no-download" in c for c in apt)
     assert "update" in apt[0] and "install" in apt[1]
     assert not (system / "var/lib/apt/lists/mirror_main_binary-amd64_Packages.gz").exists()
+
+
+def test_tampered_deb_never_reaches_the_apt_archive_folder(runner):
+    env, run, calls = runner
+    system = prime_hit(env, run, "native")
+    # Same length as the genuine content: apt compares only the size of a
+    # package that is already in its archive folder.
+    (Path(env["APT_CACHE_DIR"]) / "archives/tool.deb").write_text("poisone")
+    result = run(APT_CACHE_HIT="true", FAIL_UPDATE="true")
+    assert "apt cache: tool.deb: not in the verified package lists; skipped" in result.stdout
+    assert not (system / "var/cache/apt/archives/tool.deb").exists()
+
+
+def test_hit_without_debs_still_installs_offline(runner):
+    # The runner image can already have every package, so none was downloaded.
+    env, run, calls = runner
+    prime_hit(env, run, "native")
+    (Path(env["APT_CACHE_DIR"]) / "archives/tool.deb").unlink()
+    result = run(APT_CACHE_HIT="true", FAIL_UPDATE="true")
+    assert result.returncode == 0, result.stderr
+
+
+def test_unverified_lists_leave_no_deb_for_the_online_install(runner):
+    env, run, calls = runner
+    system = prime_hit(env, run, "native")
+    (Path(env["APT_CACHE_DIR"]) / "archives/tool.deb").write_text("poisone")
+    # The update fails, so nothing but the cache could have put a package there.
+    assert run(APT_CACHE_HIT="true", FAIL_GPG="true", FAIL_UPDATE="true").returncode != 0
+    assert not (system / "var/cache/apt/archives/tool.deb").exists()
 
 
 def test_bad_signature_falls_back_to_online_path(runner):
