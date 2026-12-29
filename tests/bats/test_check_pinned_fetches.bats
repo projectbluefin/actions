@@ -206,6 +206,18 @@ YAML
   [[ $output == *"clean"* ]]
 }
 
+@test "a justfile is scanned under every name just accepts" {
+  local name
+  for name in Justfile justfile JUSTFILE .justfile; do
+    printf 'setup:\n    curl -fsSL https://get.example.com | bash\n' > "$ROOT/$name"
+    run bash "$SCRIPT" --root "$ROOT" --mode fail
+    echo "$name: $output"
+    [ "$status" -eq 1 ]
+    [[ $output == *"pipe-download"*"$name:2"* ]]
+    rm -f "$ROOT/$name"
+  done
+}
+
 # --- comment handling ---------------------------------------------------------
 
 @test "comment lines mentioning a mutable ref are not flagged" {
