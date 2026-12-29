@@ -60,7 +60,8 @@ so a usable cache survives Ubuntu mirror outages. The cache is never a trust roo
 each cached `InRelease` must verify with the runner's apt keyrings (`gpgv`), every
 cached list in its group must match the signed hashes, and only verified lists are
 restored. A list apt keeps recompressed locally (for example `…_Packages.lz4`) is checked by
-hashing its decompressed content against the signed uncompressed entry. apt then checks each `.deb` against those lists. If verification or the
+hashing its decompressed content against the signed uncompressed entry. Each cached `.deb` is copied only if its SHA256 is in
+a verified list, because apt compares only the size of a file already in its archive folder. If verification or the
 offline install fails, the script falls back to the retry/timeout-protected
 `apt update` and install, which fails if the mirror is down. The log says why: one line
 per cached `InRelease` (verified, or which file failed), and on a fallback a

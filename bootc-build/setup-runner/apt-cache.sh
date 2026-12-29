@@ -53,16 +53,18 @@ case "${1:?expected key or install}" in
     # Offline hit path. The Actions cache is never a trust root: cached .deb
     # files only install against package lists whose InRelease signature
     # verifies with the runner's apt keyrings and whose index hashes match.
+    # The .deb files are hashed here too: apt compares only the size of a file
+    # that is already in its archive folder (pkgAcqArchive in acquire-item.cc).
     # Anything unverifiable falls back to the retry-protected online path.
     #
     # apt may keep an index recompressed locally (for example
     # `…_Packages.lz4`). Its name and compressed hash are not in InRelease,
     # which signs the uncompressed `…/Packages`, so such a file is checked by
     # hashing its decompressed content against that entry.
-    decompressed_sha256() {
+    decompress() {
       local file=$1
       if [[ -x /usr/lib/apt/apt-helper ]]; then
-        /usr/lib/apt/apt-helper cat-file "$file" | sha256sum | cut -d' ' -f1
+        /usr/lib/apt/apt-helper cat-file "$file"
         return
       fi
       case "$file" in
@@ -71,8 +73,8 @@ case "${1:?expected key or install}" in
         *.lz4) lz4 -dc -- "$file" ;;
         *.zst) zstd -dc -- "$file" ;;
         *.bz2) bzip2 -dc -- "$file" ;;
-        *) return 1 ;;
-      esac | sha256sum | cut -d' ' -f1
+        *) cat -- "$file" ;;
+      esac
     }
     index_verified() {
       local file=$1 base
@@ -85,7 +87,7 @@ case "${1:?expected key or install}" in
         *) return 1 ;;
       esac
       [[ -n "${expected[$base]:-}" ]] || return 1
-      [[ "$(decompressed_sha256 "$file")" == "${expected[$base]}" ]]
+      [[ "$(decompress "$file" | sha256sum | cut -d' ' -f1)" == "${expected[$base]}" ]]
     }
     verify_lists() {
       local keyrings=() keyring release prefix plain file hash entry
@@ -126,11 +128,36 @@ case "${1:?expected key or install}" in
       rm -f "$plain"
       ((${#verified_lists[@]}))
     }
+    # Sets verified_debs to the cached packages whose SHA256 is in a verified list.
+    verify_debs() {
+      local file hash hashes
+      verified_debs=()
+      hashes=$(mktemp)
+      for file in "${verified_lists[@]}"; do
+        [[ "$file" == *_Packages || "$file" == *_Packages.* ]] || continue
+        decompress "$file" | awk '/^SHA256: /{print $2}' >> "$hashes"
+      done
+      for file in "$APT_CACHE_DIR"/archives/*.deb; do
+        [[ -f "$file" && ! -L "$file" ]] || continue
+        hash=$(sha256sum < "$file" | cut -d' ' -f1)
+        if grep -qxF -- "$hash" "$hashes"; then
+          verified_debs+=("$file")
+        else
+          echo "apt cache: ${file##*/}: not in the verified package lists; skipped"
+        fi
+      done
+      rm -f "$hashes"
+    }
     restore_cache() {
       sudo mkdir -p /var/cache/apt/archives /var/lib/apt/lists || return
-      sudo find "$APT_CACHE_DIR/archives" -maxdepth 1 -type f -name '*.deb' \
-        -exec cp -t /var/cache/apt/archives/ -- {} + || return
+      # Verify before copying: the online fallback also reuses what is in the
+      # archive folder.
       verify_lists || return
+      verify_debs
+      # None is fine when the runner image already has every package.
+      if ((${#verified_debs[@]})); then
+        sudo cp -t /var/cache/apt/archives/ -- "${verified_debs[@]}" || return
+      fi
       sudo cp -t /var/lib/apt/lists/ -- "${verified_lists[@]}"
     }
     cached_install=false
