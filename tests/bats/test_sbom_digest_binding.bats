@@ -13,7 +13,7 @@
 # Covers:
 #   - binding off keeps the legacy "newest successful run" selection
 #   - binding on selects the run whose artifact carries the promoted digest,
-#     even when a newer run exists
+#     and returns its commit even when a newer run exists
 #   - binding on skips runs whose artifact is missing or carries another digest
 #   - binding on fails before publication when no run matches
 #   - binding on fails when the promoted digest cannot be resolved
@@ -76,7 +76,7 @@ if [[ "${1}" == "run" && "${2}" == "list" ]]; then
   if [[ "${limit}" -le 1 ]]; then
     printf '%s' '[{"databaseId":200}]'
   else
-    printf '%s' '[{"databaseId":200},{"databaseId":100}]'
+    printf '%s' '[{"databaseId":300,"headSha":"cccccccccccccccccccccccccccccccccccccccc","event":"pull_request"},{"databaseId":200,"headSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","event":"push"},{"databaseId":100,"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","event":"push"}]'
   fi
   exit 0
 fi
@@ -91,7 +91,7 @@ if [[ "${1}" == "run" && "${2}" == "download" ]]; then
       exit 2
       ;;
   esac
-  if [[ "${run_id}" == "100" ]]; then
+  if [[ "${run_id}" == "100" || "${run_id}" == "300" ]]; then
     printf '%s\n' "${STUB_A_DIGEST}" > "${dir}/image-digest"
   else
     printf '%s\n' "${STUB_B_DIGEST}" > "${dir}/image-digest"
@@ -195,6 +195,8 @@ get_output() {
 	[ "$status" -eq 0 ]
 	[ "$(get_output run_id)" = "100" ]
 	[ "$(get_output digest)" = "${A_DIGEST}" ]
+	[ "$(get_output sha)" = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ]
+	grep -Fq -- "--json databaseId,headSha,event" "${STUB_LOG}"
 }
 
 @test "binding on skips a newer run whose artifact is missing" {
@@ -203,6 +205,8 @@ get_output() {
 	[ "$status" -eq 0 ]
 	[ "$(get_output run_id)" = "100" ]
 	[ "$(get_output digest)" = "${A_DIGEST}" ]
+	[ "$(get_output sha)" = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ]
+	grep -Fq -- "--json databaseId,headSha,event" "${STUB_LOG}"
 }
 
 @test "binding on fails before publication when no run matches" {

@@ -340,7 +340,8 @@ and [`gh release create`](https://cli.github.com/manual/gh_release_create) need
 separate targets. Both ignore the target for an existing tag, so a conflicting
 same-day tag fails rather than moving it. Use the workflow's `release_tag`
 output for subsequent edits, not the newest release in the repository.
-Omitting `target_sha` preserves the previous behavior. This does not select an SBOM.
+An explicit `target_sha` always takes precedence and does not select an SBOM.
+Without it, the release uses the repository default branch unless artifact binding selects a build.
 
 **Bind the SBOM to the released image with `sbom_digest_binding`.** By default the newest successful build run and the image digest are resolved independently, so a build that finishes between promotion and release can publish its package inventory on an older image's release, and a failed artifact download becomes an empty SPDX placeholder. Set `sbom_digest_binding: true` to make the selection follow the image:
 
@@ -354,7 +355,7 @@ Omitting `target_sha` preserves the previous behavior. This does not select an S
       # ... other inputs
 ```
 
-With binding on, the workflow resolves `<image>:<stream_name>` with `skopeo inspect`, lists up to 100 successful `<build_workflow>` runs on `<build_branch>`, and downloads each run's `<sbom_artifact>` until one contains an `image-digest` file whose content equals that digest. The matched digest is used for the release instructions. If the digest cannot be resolved, or no retained artifact carries it, the job fails before the release is created instead of publishing a placeholder, and the SBOM artifact download is no longer `continue-on-error`. The build workflow must write the pushed digest to `image-digest` at the artifact root and upload it inside the SBOM artifact (finpilot's `sbom` step does this); the separate `image-digest-*` artifacts uploaded by `reusable-build.yml` do not satisfy this contract. Leave the default (`false`) when the artifact has no `image-digest` file: binding on with no match fails the release.
+With binding on, the workflow resolves `<image>:<stream_name>` with `skopeo inspect`, lists up to 100 successful `<build_workflow>` runs on `<build_branch>`, skips `pull_request*` runs (a fork's pull request can share the branch name and upload an artifact claiming the released digest), and downloads each remaining run's `<sbom_artifact>` until one contains an `image-digest` file whose content equals that digest. The release instructions use the matched digest. When the caller omits `target_sha`, the tag and generated notes use the same run’s `headSha`, even if a newer build has finished. If the digest cannot be resolved, or no retained artifact carries it, the job fails before the release is created instead of publishing a placeholder, and the SBOM artifact download is no longer `continue-on-error`. The build workflow must write the pushed digest to `image-digest` at the artifact root and upload it inside the SBOM artifact (finpilot's `sbom` step does this); the separate `image-digest-*` artifacts uploaded by `reusable-build.yml` do not satisfy this contract. Leave the default (`false`) when the artifact has no `image-digest` file: binding on with no match fails the release.
 
 Image release notes also embed the latest testsuite desktop screenshot at:
 `https://projectbluefin.github.io/testsuite/screenshots/<slug>-smoke-latest.png`

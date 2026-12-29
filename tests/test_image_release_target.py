@@ -21,7 +21,7 @@ def test_image_workflow_forwards_optional_target_and_returns_exact_tag():
     job = workflow['jobs']['image-release']
     create = next(s for s in job['steps'] if s.get('uses') == '$/bootc-build/create-release')
     assert interface['inputs']['target_sha']['default'] == ACTION['inputs']['target-sha']['default'] == ''
-    assert create['with']['target-sha'] == '${{ inputs.target_sha }}'
+    assert create['with']['target-sha'] == "${{ inputs.target_sha || (inputs.sbom_digest_binding && steps.build_run.outputs.sha) || '' }}"
     for name in (NOTES, 'Create GitHub Release', VERIFY):
         assert STEPS[name]['env']['TARGET_SHA'] == '${{ inputs.target-sha }}'
     assert job['outputs']['release_tag'] == create['with']['tag'] == '${{ steps.meta.outputs.tag }}'
