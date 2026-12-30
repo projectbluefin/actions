@@ -136,10 +136,23 @@ runs:
         CERT_IDENTITY_REGEXP: ${{ inputs.certificate-identity-regexp }}
       run: |
         set -euo pipefail
-        cosign verify \
-          --certificate-identity-regexp="${CERT_IDENTITY_REGEXP}" \
-          --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-          "${IMAGE}@${DIGEST}"
+        # A registry can take a few seconds to serve a signature it has just
+        # accepted, so "no signatures found" right after signing is retried.
+        # The check itself is unchanged and the last failure fails the step.
+        for attempt in 1 2 3 4; do
+          if cosign verify \
+            --certificate-identity-regexp="${CERT_IDENTITY_REGEXP}" \
+            --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+            "${IMAGE}@${DIGEST}"; then
+            exit 0
+          fi
+          if [[ "${attempt}" -lt 4 ]]; then
+            echo "Signature verification attempt ${attempt}/4 failed; retrying."
+            sleep "$((attempt * 10))"
+          fi
+        done
+        echo "::error::Signature verification failed after 4 attempts."
+        exit 1
 
     # `cosign verify` succeeds against BOTH the legacy `.sig` tag and the new
     # OCI 1.1 bundle format, so it cannot detect a format regression on its own —
