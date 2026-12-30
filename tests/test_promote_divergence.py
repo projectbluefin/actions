@@ -49,6 +49,9 @@ def test_divergence_stops_promotion_and_disarms_existing_pr(tmp_path):
     output.touch()
     calls = tmp_path / "calls"
     comments = tmp_path / "comments"
+    pull_requests = tmp_path / "pull-requests.json"
+    fork = {"number": 999, "isCrossRepository": True}
+    pull_requests.write_text(json.dumps([fork, {"number": 42, "isCrossRepository": False}]))
     marker = f"<!-- promotion-divergence {source} {target} -->"
     # An outsider posting the marker first must not suppress the warning comment.
     comments.write_text(json.dumps([{"user": {"login": "outsider"}, "body": marker}]))
@@ -58,8 +61,11 @@ def test_divergence_stops_promotion_and_disarms_existing_pr(tmp_path):
     gh.write_text('''#!/bin/bash
 printf '%s\\n' "$*" >> "$CALLS"
 case "$1 $2" in
-  "pr list") echo 42 ;;
-  "pr view") printf 'PR_node\\ttrue\\n' ;;
+  "pr list")
+    jq --arg fields "${@: -3:1}" 'map(with_entries(select(.key as $key | $fields | split(",") | index($key))))' "$PULL_REQUESTS" |
+      jq -r "${@: -1}"
+    ;;
+  "pr view") printf 'PR_node_%s\\ttrue\\n' "$3" ;;
   "api graphql") if [[ "$*" == *'query('* ]]; then echo queue; fi ;;
   "api --paginate") jq -r "${@: -1}" "$COMMENTS" ;;
   "pr comment") jq --arg body "${@: -1}" '. + [{user: {login: "github-actions[bot]"}, body: $body}]' "$COMMENTS" > "$COMMENTS.new" && mv "$COMMENTS.new" "$COMMENTS" ;;
@@ -69,18 +75,26 @@ esac
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output),
            "SOURCE_BRANCH": "testing", "TARGET_BRANCH": "main", "PROMOTION_BRANCH": "auto/promote-testing-to-main",
            "SOURCE_SHA": source, "TARGET_SHA": target, "REPO": "example/repo", "CALLS": str(calls), "COMMENTS": str(comments),
-           "RUNNER_TEMP": str(tmp_path)}
+           "RUNNER_TEMP": str(tmp_path), "PULL_REQUESTS": str(pull_requests)}
     result = subprocess.run(["bash", "-c", compare["run"]], cwd=repo, env=env, capture_output=True, text=True, check=True)
     assert "target_ahead=true" in output.read_text()
     assert "sync_needed=false" in output.read_text()
     result = subprocess.run(["bash", "-c", stop["run"]], cwd=repo, env=env, capture_output=True, text=True, check=True)
     assert "::warning::" in result.stdout and "target-only change" in result.stdout
-    assert "--disable-auto" in calls.read_text()
-    assert "dequeuePullRequest" in calls.read_text()
+    stop_calls = calls.read_text()
+    assert "pr merge 42 --repo example/repo --disable-auto" in stop_calls
+    assert "pr comment 42 --repo example/repo" in stop_calls
+    assert any("dequeuePullRequest" in call and "id=PR_node_42" in call for call in stop_calls.splitlines())
+    assert "pr view 999 " not in stop_calls
     assert "target-only change" in comments.read_text()
     assert calls.read_text().count("pr comment") == 1
     subprocess.run(["bash", "-c", stop["run"]], cwd=repo, env=env, capture_output=True, text=True, check=True)
     assert calls.read_text().count("pr comment") == 1
+
+    pull_requests.write_text(json.dumps([fork]))
+    calls.write_text("")
+    subprocess.run(["bash", "-c", stop["run"]], cwd=repo, env=env, capture_output=True, text=True, check=True)
+    assert [call.split()[:2] for call in calls.read_text().splitlines()] == [["pr", "list"]]
 
     git(repo, "update-ref", "refs/remotes/origin/main", git(repo, "rev-parse", f"{source}^"))
     output.write_text("")

@@ -303,7 +303,7 @@ jobs:
           echo "::warning::${TARGET_BRANCH} has commits missing from ${SOURCE_BRANCH}; promotion would revert them: ${escaped}"
 
           pr=$(gh pr list --repo "$REPO" --base "$TARGET_BRANCH" --head "$PROMOTION_BRANCH" \
-            --state open --json number --jq '.[0].number // empty')
+            --state open --json number,isCrossRepository --jq 'map(select(.isCrossRepository == false)) | .[0].number // empty')
           if [ -z "$pr" ]; then
             exit 0
           fi
