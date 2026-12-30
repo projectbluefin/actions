@@ -354,14 +354,16 @@ jobs:
             exit 1
           fi
 
+          # --branch matches the head branch name only, so a fork pull request
+          # opened from a branch of the same name is listed too. Skip those runs.
           RUN=$(gh run list \
             --workflow "${BUILD_WORKFLOW}" \
             --branch "${BUILD_BRANCH}" \
             --status success \
-            --limit 1 \
-            --json headSha,databaseId \
+            --limit 100 \
+            --json headSha,databaseId,event \
             --repo "${REPOSITORY}" \
-            --jq '.[0]')
+            --jq '[.[] | select(.event | startswith("pull_request") | not)][0]')
 
           if [[ -z "${RUN}" || "${RUN}" == "null" ]]; then
             echo "::error::Could not find a successful ${BUILD_WORKFLOW} run on ${BUILD_BRANCH}"

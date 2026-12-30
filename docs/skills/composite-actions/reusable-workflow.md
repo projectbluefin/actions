@@ -330,7 +330,7 @@ jobs:
         ]
 ```
 
-This mode finds the latest successful build run for the requested stream, downloads the uploaded SBOM artifact, resolves the current image digest, and calls `bootc-build/create-release` to publish the GitHub Release. The reusable workflow owns the `production` environment gate and grants only `contents: write` plus `actions: read` to the image release job. Both image modes canonicalize the `image` input (strip a `docker://` prefix, lowercase) before any `skopeo` or Syft call, because OCI repository names must be lowercase and `github.repository_owner` preserves an owner's display case.
+This mode finds the latest successful build run for the requested stream that was not started by a `pull_request*` event, downloads the uploaded SBOM artifact, resolves the current image digest, and calls `bootc-build/create-release` to publish the GitHub Release. The reusable workflow owns the `production` environment gate and grants only `contents: write` plus `actions: read` to the image release job. Both image modes canonicalize the `image` input (strip a `docker://` prefix, lowercase) before any `skopeo` or Syft call, because OCI repository names must be lowercase and `github.repository_owner` preserves an owner's display case.
 
 **Bind the Git tag and notes to the promoted commit.** For either image mode,
 pass `target_sha` from the promotion's locked source SHA, not the caller's
