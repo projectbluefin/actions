@@ -11,7 +11,7 @@
 # Nothing here touches the network.
 #
 # Covers:
-#   - binding off keeps the legacy "newest successful run" selection
+#   - binding off selects the newest successful run that no pull request started
 #   - binding on selects the run whose artifact carries the promoted digest,
 #     and returns its commit even when a newer run exists
 #   - binding on skips runs whose artifact is missing or carries another digest
@@ -47,12 +47,14 @@ extract_run_block() {
 	' "${WORKFLOW}"
 }
 
-# Stub `gh` simulating two successful build runs: 200 (newest, image B) and
-# 100 (older, image A). The legacy listing honours --jq so binding-off takes
-# the same path as production. STUB_BEHAVIOR controls which artifacts exist:
+# Stub `gh` simulating three successful runs: 300 (newest, a pull request run),
+# 200 (newest build, image B) and 100 (older build, image A). The listing
+# honours --limit and --jq so binding-off takes the same path as production.
+# STUB_BEHAVIOR controls which artifacts and runs exist:
 #   ok        — both artifacts download and each records its own digest
 #   b-missing — run 200's artifact is gone; run 100 still has A
 #   none      — no artifact can be downloaded
+#   only-pr   — the pull request run is the only run listed
 make_gh_stub() {
 	local dir="$1"
 	cat >"${dir}/gh" <<'EOF'
@@ -69,15 +71,11 @@ if [[ "${1}" == "run" && "${2}" == "list" ]]; then
       --jq) jq_filter="${args[$((i + 1))]}" ;;
     esac
   done
-  if [[ -n "${jq_filter}" ]]; then
-    printf '%s' '{"headSha":"0123456789abcdef","databaseId":200}'
-    exit 0
+  runs='[{"databaseId":300,"headSha":"cccccccccccccccccccccccccccccccccccccccc","event":"pull_request"},{"databaseId":200,"headSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","event":"push"},{"databaseId":100,"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","event":"push"}]'
+  if [[ "${STUB_BEHAVIOR}" == "only-pr" ]]; then
+    runs="$(jq -c '.[:1]' <<<"${runs}")"
   fi
-  if [[ "${limit}" -le 1 ]]; then
-    printf '%s' '[{"databaseId":200}]'
-  else
-    printf '%s' '[{"databaseId":300,"headSha":"cccccccccccccccccccccccccccccccccccccccc","event":"pull_request"},{"databaseId":200,"headSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","event":"push"},{"databaseId":100,"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","event":"push"}]'
-  fi
+  jq -c --argjson limit "${limit}" '.[:$limit]' <<<"${runs}" | jq -c "${jq_filter:-.}"
   exit 0
 fi
 
@@ -179,13 +177,22 @@ get_output() {
 	grep -Fq -- '--limit 100' "${WORKFLOW}"
 }
 
-# ── binding off: legacy behaviour is unchanged ───────────────────────────────
+# ── binding off: newest run, never one a pull request started ────────────────
 
 @test "binding off selects the newest successful run" {
 	run_selection "false"
 	[ "$status" -eq 0 ]
 	[ "$(get_output run_id)" = "200" ]
+	[ "$(get_output sha)" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ]
 	[ -z "$(get_output digest)" ]
+}
+
+@test "binding off fails when only a pull request run succeeded" {
+	export STUB_BEHAVIOR="only-pr"
+	run_selection "false"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"Could not find a successful"* ]]
+	[ -z "$(get_output run_id)" ]
 }
 
 # ── binding on: the SBOM follows the promoted digest ─────────────────────────
