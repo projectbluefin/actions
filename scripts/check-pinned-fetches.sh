@@ -18,8 +18,9 @@
 # allowlist covers deliberate cases, and this is the known limit until a real
 # YAML/AST parser is wanted.
 #
-# Files scanned: *.yml / *.yaml under .github, plus *.sh, Justfile*,
-# Containerfile*, *.container.in and *.toml. Comment lines (first
+# Files scanned: *.yml / *.yaml under .github, plus *.sh, Justfile*, justfile
+# and .justfile in any capitalisation (just accepts them all), Containerfile*,
+# *.container.in and *.toml. Comment lines (first
 # non-whitespace char '#') are dropped before matching, so docs/examples
 # mentioning a mutable ref are not reported as real fetches.
 #
@@ -260,6 +261,8 @@ done < <(find "$ROOT" -type f \
     \( -path '*/.github/*.yml' -o -path '*/.github/*.yaml' -o \
        -name '*.sh' -o \
        -name 'Justfile*' -o \
+       -iname 'justfile' -o \
+       -iname '.justfile' -o \
        -name 'Containerfile*' -o \
        -name '*.container.in' -o \
        -name '*.toml' \) \

@@ -102,9 +102,11 @@ workflow comment.
 - Unknown `--mode` exits 2 (usage error).
 
 It only scans files that can carry a fetch: `.github/**/*.yml`, `*.sh`,
-`Justfile*`, `Containerfile*`, `*.container.in`, and `*.toml`. A `notes.txt`
-with an unsafe line is not part of the scan set. The only directories it skips
-are `.git/`, `node_modules/`, and `pinned-fetches-gate/` **directly under
+`Justfile*`, `justfile` and `.justfile` in any capitalisation (`just` accepts
+them all), `Containerfile*`, `*.container.in`, and `*.toml`. A `notes.txt`
+with an unsafe line is not part of the scan set, and neither is a `*.just`
+module: most of those hold commands users run, not build downloads. The only
+directories it skips are `.git/`, `node_modules/`, and `pinned-fetches-gate/` **directly under
 `--root`** — the path `reusable-pinned-fetches.yml` checks this repo out to.
 A directory of that name anywhere deeper belongs to the repo under scan and is
 scanned like any other; otherwise the name alone would hide a fetch from the gate.
@@ -205,7 +207,7 @@ noise they cannot yet act on.
 
 - `shellcheck scripts/check-pinned-fetches.sh` is clean.
 - `bats --print-output-on-failure tests/bats/test_check_pinned_fetches.bats`
-  passes (17 tests) — it covers every rule firing in `fail` mode, a clean tree
+  passes (31 tests) — it covers every rule firing in `fail` mode, a clean tree
   passing, `warn` mode never blocking, comment lines not reported as real
   fetches, the allowlist suppressing a rule by id and a finding by substring,
   file-type filtering, and usage errors.

