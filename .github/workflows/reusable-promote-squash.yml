@@ -554,7 +554,6 @@ jobs:
       e2e_suites: ${{ inputs.e2e_suites }}
       e2e_image: ${{ inputs.e2e_image }}
       e2e_status_context: ${{ inputs.e2e_status_context }}
-    secrets: inherit
 
   enqueue:
     name: Enqueue verified promotion
