@@ -62,6 +62,10 @@ jobs:
           # WINDOW_HOURS so they cannot drift apart.
           CUTOFF_ISO=$(date -u -d "@${CUTOFF_EPOCH}" '+%Y-%m-%dT%H:%M:%SZ')
           RUN_FETCH_LIMIT=200
+          # How far back the failure streak may look when the window holds too
+          # few runs to judge. Two weeks covers two runs of a weekly pipeline.
+          STREAK_DAYS=14
+          STREAK_CUTOFF_ISO=$(date -u -d "${STREAK_DAYS} days ago" '+%Y-%m-%dT%H:%M:%SZ')
           INTENDED_ISSUE_REPO="projectbluefin/common"
 
           # Routing is reported to the job so the "Verify alert routing" step
@@ -112,7 +116,7 @@ jobs:
             local pipeline="$2"
             local workflow="$3"
 
-            local runs_json fetched recent_json completed_json total success rate_display rate_value status failures_md
+            local runs_json history_json fetched sampled recent_json completed_json total success rate_display rate_value status failures_md
             local consecutive_failures
 
             # `--created` filters server-side, so the fetch budget is spent on
@@ -135,6 +139,30 @@ jobs:
             fetched=$(jq 'length' <<<"${runs_json}")
             if (( fetched >= RUN_FETCH_LIMIT )); then
               echo "::warning::${repo} / ${workflow}: fetched ${fetched} runs, saturating the ${RUN_FETCH_LIMIT}-run cap for the ${WINDOW_HOURS}h window; the measured sample may be truncated. Raise RUN_FETCH_LIMIT in factory-health.yml." >&2
+            fi
+
+            # The window fetch alone cannot show a streak on a pipeline that
+            # runs about once a day: it holds one run, so a pipeline failing
+            # every night would stay low-sample forever. Add older runs for the
+            # streak only; the rate below still counts nothing outside the
+            # window. A failed fetch keeps the window's runs.
+            sampled=$(jq '
+              [ .[]
+              | select(.conclusion == "success" or .conclusion == "failure")
+              | select(.event != "pull_request" and .event != "merge_group")
+              ]
+              | length
+            ' <<<"${runs_json}")
+            if (( sampled > 0 && sampled < MIN_RUNS )); then
+              history_json=$(gh run list \
+                --repo "${repo}" \
+                --workflow "${workflow}" \
+                --created ">=${STREAK_CUTOFF_ISO}" \
+                --limit "${RUN_FETCH_LIMIT}" \
+                --json createdAt,status,conclusion,event,url \
+                2>/dev/null || echo '[]')
+              runs_json=$(jq --argjson history "${history_json}" \
+                '. + $history | unique_by(.url)' <<<"${runs_json}")
             fi
 
             # Kept even though --created already bounds the fetch: the server
