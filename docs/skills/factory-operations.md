@@ -234,9 +234,11 @@ Below `MIN_RUNS` the monitor reports `low-sample` and does not file an issue.
 **But a sample floor is a mute button, so it needs an escape hatch.** A nightly that fails *every*
 night would stay at `n=1` forever and never alert. So `low-sample` escalates to `alert` once the
 most recent `MIN_CONSECUTIVE_FAILURES` completed runs failed in a row. That streak is counted over
-the **whole fetched run history, not the window** — the window is exactly the thing that is too
-small to tell a flake from an outage. A once-a-day pipeline that is genuinely down therefore alerts
-on its second consecutive failure, roughly 24h later, instead of on the first flake.
+**up to `STREAK_DAYS` of history, not the window** — the window is exactly the thing that is too
+small to tell a flake from an outage. The window fetch is bounded by `--created`, so the monitor
+makes a second, longer fetch when the window holds some completed runs but fewer than `MIN_RUNS`.
+A once-a-day pipeline that is genuinely down therefore alerts on its second consecutive failure,
+roughly 24h later, instead of on the first flake.
 
 **Keep the two copies in lockstep.** The shipped logic is inline bash in `factory-health.yml`;
 `scripts/monitor_pipeline.py` mirrors it in Python for unit testing and is *not* invoked by the
@@ -889,5 +891,7 @@ Do not use this skill to:
 - [ ] Factory health monitor closes an alert issue once its pipeline is back above the threshold, so the
       dedupe check cannot mute that pipeline.
 - [ ] Renovate auto-merge workflow runs with valid GitHub App authentication and branch protection bypasses.
-- [ ] Factory health `gh run list` calls pass `--created ">=${CUTOFF_ISO}"` and warn when the
+- [ ] Factory health window fetches pass `--created ">=${CUTOFF_ISO}"` and warn when the
       `RUN_FETCH_LIMIT` cap saturates (`tests/test_factory_health_fetch.py`).
+- [ ] An under-sampled pipeline gets the longer `STREAK_CUTOFF_ISO` fetch, so back-to-back failures on
+      a daily pipeline alert (`tests/test_factory_health_streak_history.py`).
