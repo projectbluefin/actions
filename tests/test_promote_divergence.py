@@ -277,3 +277,18 @@ def test_a_source_revert_of_the_last_promotion_is_not_divergence(tmp_path, multi
     assert "target_ahead=false" in out
     assert "sync_needed=true" in out
     assert listed == ""
+
+
+def test_restoring_a_reverted_change_on_the_target_is_divergence(tmp_path):
+    repo = _repo(tmp_path)
+    first = _commit(repo, "testing", "pin", "v1\n", "pin v1")
+    _squash_promote(repo, first)
+    bad = _commit(repo, "testing", "pin", "v2\n", "pin v2")
+    _squash_promote(repo, bad)
+    reverted = _commit(repo, "testing", "pin", "v1\n", "revert to v1")
+    _squash_promote(repo, reverted)
+    restore = _commit(repo, "main", "pin", "v2\n", "restore pin v2")
+    source = _commit(repo, "testing", "b", "b\n", "source change b")
+    out, listed = _compare(tmp_path, repo, source, restore)
+    assert "target_ahead=true" in out
+    assert "restore pin v2" in listed
