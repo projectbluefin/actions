@@ -161,6 +161,10 @@ jobs:
                 --limit "${RUN_FETCH_LIMIT}" \
                 --json createdAt,status,conclusion,event,url \
                 2>/dev/null || echo '[]')
+              fetched=$(jq 'length' <<<"${history_json}")
+              if (( fetched >= RUN_FETCH_LIMIT )); then
+                echo "::warning::${repo} / ${workflow}: fetched ${fetched} runs for the ${STREAK_DAYS}-day look-back at the ${RUN_FETCH_LIMIT}-run cap. The failure streak history may be incomplete. Raise RUN_FETCH_LIMIT in factory-health.yml." >&2
+              fi
               runs_json=$(jq --argjson history "${history_json}" \
                 '. + $history | unique_by(.url)' <<<"${runs_json}")
             fi

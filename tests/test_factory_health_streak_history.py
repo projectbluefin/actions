@@ -5,7 +5,7 @@ The window fetch is bounded by `--created`, so on a pipeline that runs once a
 day it returns one run. `tests/bats/test_factory_health_status.bats` hands the
 classification block a run list directly and cannot notice that the older runs
 were never fetched. These tests run the workflow's own `monitor_pipeline()`
-against a stub `gh` that honours `--created`, so fetch and classification are
+against a stub `gh` that honours `--created` and `--limit`, so fetch and classification are
 exercised together.
 """
 from datetime import datetime, timedelta, timezone
@@ -24,10 +24,12 @@ GH_STUB = """#!/usr/bin/env bash
 set -euo pipefail
 while (($#)); do
   if [[ "$1" == --created ]]; then since="${2#>=}"; fi
+  if [[ "$1" == --limit ]]; then limit="$2"; fi
   shift
 done
 echo "${since}" >> "${CALLS}"
-jq --arg since "${since}" '[.[] | select(.createdAt >= $since)]' "${RUNS}"
+jq --arg since "${since}" --argjson limit "${limit}" \
+  '[.[] | select(.createdAt >= $since)] | sort_by(.createdAt) | reverse | .[:$limit]' "${RUNS}"
 """
 
 
@@ -54,7 +56,7 @@ def _run(conclusion: str, hours_ago: int, event: str = "schedule") -> dict:
 
 @pytest.fixture
 def monitor(tmp_path):
-    def call(*runs: dict) -> tuple[dict, int]:
+    def call(*runs: dict) -> tuple[dict, int, str]:
         gh = tmp_path / "gh"
         gh.write_text(GH_STUB, encoding="utf-8")
         gh.chmod(0o755)
@@ -70,13 +72,13 @@ def monitor(tmp_path):
         done = subprocess.run(
             ["bash", "-c", _script()], env=env, capture_output=True, text=True, check=True
         )
-        return json.loads(done.stdout), len(calls.read_text(encoding="utf-8").splitlines())
+        return json.loads(done.stdout), len(calls.read_text(encoding="utf-8").splitlines()), done.stderr
 
     return call
 
 
 def test_a_daily_pipeline_failing_every_night_alerts(monitor):
-    result, _ = monitor(_run("failure", 2), _run("failure", 26), _run("failure", 50))
+    result, _, _ = monitor(_run("failure", 2), _run("failure", 26), _run("failure", 50))
     assert result["status"] == "alert"
     assert result["consecutive_failures"] == 3
     # Older runs feed the streak, never the 24h rate.
@@ -84,19 +86,35 @@ def test_a_daily_pipeline_failing_every_night_alerts(monitor):
 
 
 def test_one_failed_night_stays_low_sample(monitor):
-    result, _ = monitor(_run("failure", 2), _run("success", 26), _run("failure", 50))
+    result, _, _ = monitor(_run("failure", 2), _run("success", 26), _run("failure", 50))
     assert result["status"] == "low-sample"
     assert result["consecutive_failures"] == 1
 
 
 def test_pull_request_runs_do_not_hide_a_thin_sample(monitor):
     checks = [_run("success", hours, "pull_request") for hours in (3, 4, 5)]
-    result, _ = monitor(_run("failure", 2), *checks, _run("failure", 26))
+    result, _, _ = monitor(_run("failure", 2), *checks, _run("failure", 26))
     assert result["status"] == "alert"
     assert result["total"] == 1
 
 
 def test_a_full_window_is_fetched_once(monitor):
-    result, calls = monitor(*[_run("success", hours) for hours in (2, 3, 4)])
+    result, calls, _ = monitor(*[_run("success", hours) for hours in (2, 3, 4)])
     assert result["status"] == "healthy"
     assert calls == 1
+
+
+@pytest.mark.parametrize("streak_runs, warns", [(199, False), (200, True), (201, True)])
+def test_streak_fetch_warns_at_the_cap(monitor, streak_runs, warns):
+    runs = [_run("failure", 2)]
+    runs.extend(_run("failure", hours) for hours in range(26, 25 + streak_runs))
+
+    result, calls, stderr = monitor(*runs)
+
+    assert calls == 2
+    assert result["total"] == 1
+    if warns:
+        assert "::warning::org/repo / nightly.yml:" in stderr
+        assert "failure streak history may be incomplete" in stderr
+    else:
+        assert stderr == ""
