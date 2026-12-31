@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 
+import pytest
 import yaml
 
 
@@ -259,3 +260,20 @@ def test_a_rollback_matching_an_old_source_revert_is_divergence(tmp_path):
     assert "target_ahead=true" in out
     assert "sync_needed=false" in out
     assert "roll back to v1" in listed
+
+
+@pytest.mark.parametrize("multi_commit", [False, True])
+def test_a_source_revert_of_the_last_promotion_is_not_divergence(tmp_path, multi_commit):
+    repo = _repo(tmp_path)
+    first = _commit(repo, "testing", "pin", "v1\n", "pin v1")
+    _squash_promote(repo, first)
+    bad = _commit(repo, "testing", "pin", "v2\n", "pin v2")
+    if multi_commit:
+        bad = _commit(repo, "testing", "pin", "v3\n", "pin v3")
+    target = _squash_promote(repo, bad)
+    _commit(repo, "testing", "pin", "v1\n", "restore pin v1")
+    source = _commit(repo, "testing", "b", "b\n", "source change b")
+    out, listed = _compare(tmp_path, repo, source, target)
+    assert "target_ahead=false" in out
+    assert "sync_needed=true" in out
+    assert listed == ""

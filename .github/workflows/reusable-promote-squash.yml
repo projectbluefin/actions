@@ -233,20 +233,26 @@ jobs:
           # the last forward promotion.
           target_only_file="${RUNNER_TEMP}/promotion-target-only.txt"
           : > "$target_only_file"
-          declare -A source_commit
+          declare -A source_commit source_first
           while read -r commit tree; do
             source_commit[$tree]=${source_commit[$tree]:-$commit}
+            source_first[$tree]=$commit
           done < <(git log --format='%H %T' "$SOURCE_SHA")
           base=""
           base_source=""
+          base_first=""
           while read -r commit tree; do
             matched=${source_commit[$tree]:-}
             [ -n "$matched" ] || continue
-            if [ -n "$base" ] && git merge-base --is-ancestor "$matched" "$base_source"; then
+            # A source revert can recreate the older tree after promotion.
+            # Its first appearance still establishes the forward order.
+            if [ -n "$base" ] && { git merge-base --is-ancestor "$matched" "$base_source" \
+              || git merge-base --is-ancestor "${source_first[$tree]}" "$base_first"; }; then
               break
             fi
             base=$commit
             base_source=$matched
+            base_first=${source_first[$tree]}
           done < <(git log --first-parent --format='%H %T' "$TARGET_SHA")
           if [ -z "$base" ]; then
             # No state in common at all: nothing proves the promotion is safe.
