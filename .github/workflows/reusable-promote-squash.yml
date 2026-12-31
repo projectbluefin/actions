@@ -254,10 +254,12 @@ jobs:
           elif [ "$base" != "$TARGET_SHA" ]; then
             # A patch already ported to the source may have been edited there
             # later. Fall back to the tree check for unmatched patches or
-            # target merges, which git cherry cannot account for.
-            patches=$(git cherry "$SOURCE_SHA" "$TARGET_SHA" "$base")
+            # target merges. Only source commits after the checkpoint count:
+            # an older source revert can match a new target rollback.
+            missing=$(git rev-list --cherry-pick --right-only --no-merges \
+              "$SOURCE_SHA...$TARGET_SHA" "^$base" "^$base_source")
             merges=$(git rev-list --max-count=1 --merges "$base..$TARGET_SHA" "^$SOURCE_SHA")
-            if [[ "$patches" =~ (^|$'\n')\+ ]] || [ -n "$merges" ]; then
+            if [ -n "$missing" ] || [ -n "$merges" ]; then
               # Merge the net target changes into the source tree using the
               # checkpoint as the common base. A clean, unchanged result means
               # the source already carries the changes, even in one squash.

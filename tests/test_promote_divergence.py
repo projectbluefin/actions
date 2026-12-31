@@ -243,3 +243,19 @@ def test_a_rollback_on_the_target_is_divergence(tmp_path):
     out, listed = _compare(tmp_path, repo, second, rollback)
     assert "target_ahead=true" in out
     assert "Revert" in listed
+
+
+def test_a_rollback_matching_an_old_source_revert_is_divergence(tmp_path):
+    repo = _repo(tmp_path)
+    first = _commit(repo, "testing", "pin", "v1\n", "pin v1")
+    _squash_promote(repo, first)
+    _commit(repo, "testing", "pin", "v2\n", "pin v2")
+    _commit(repo, "testing", "pin", "v1\n", "revert to v1")
+    relanded = _commit(repo, "testing", "pin", "v2\n", "pin v2 again")
+    _squash_promote(repo, relanded)
+    rollback = _commit(repo, "main", "pin", "v1\n", "roll back to v1")
+    source = _commit(repo, "testing", "b", "b\n", "source change b")
+    out, listed = _compare(tmp_path, repo, source, rollback)
+    assert "target_ahead=true" in out
+    assert "sync_needed=false" in out
+    assert "roll back to v1" in listed
