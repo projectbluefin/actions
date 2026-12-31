@@ -226,19 +226,11 @@ jobs:
           TARGET_TREE=$(git rev-parse "origin/${TARGET_BRANCH}^{tree}")
           SOURCE_TREE=$(git rev-parse "origin/${SOURCE_BRANCH}^{tree}")
 
-          # Would promoting revert something the target has? Not a question of
-          # ancestry: a squash promotion leaves a commit on the target that the
-          # source never contains, and finpilot never merges stable back into
-          # main, so the target is almost never an ancestor (#791 review). A
-          # squash commit carries a tree the source had, though, so it reverts
-          # nothing. Walk the target back to the newest commit whose tree the
-          # source had (the last clean promotion, or the sync point); only the
-          # commits after it can hold target-only work, and of those only the
-          # ones whose patch the source lacks (git cherry) would be reverted.
-          # A rollback on the target (git revert of a promotion) also matches
-          # an older source tree, so keep walking while the older matched
-          # state came from source work the newer match lacks: the base then
-          # lands on the last forward promotion and git cherry lists the revert.
+          # A squash promotion leaves the target with a tree the source had,
+          # even when the target is never merged back. Find that checkpoint
+          # on the target's first-parent history. A rollback can also match
+          # an older source tree, so keep walking past those matches to find
+          # the last forward promotion.
           target_only_file="${RUNNER_TEMP}/promotion-target-only.txt"
           : > "$target_only_file"
           declare -A source_commit
@@ -259,9 +251,17 @@ jobs:
           if [ -z "$base" ]; then
             # No state in common at all: nothing proves the promotion is safe.
             git log --first-parent --oneline "$TARGET_SHA" -20 > "$target_only_file"
-          else
-            git cherry -v "$SOURCE_SHA" "$TARGET_SHA" "$base" \
-              | sed -n 's/^+ \([0-9a-f]\{7\}\)[0-9a-f]* /\1 /p' > "$target_only_file"
+          elif [ "$base" != "$TARGET_SHA" ]; then
+            # Merge the net target changes into the source tree using the
+            # checkpoint as the common base. A clean, unchanged result means
+            # the source already carries the changes, even in one squash.
+            # The temporary commit supplies the merge base on Git 2.39.
+            source_snapshot=$(git -c user.name=promotion-check -c user.email=promotion-check@localhost \
+              commit-tree "$SOURCE_TREE" -p "$base" -m 'Source tree for promotion comparison')
+            if ! merged_tree=$(git merge-tree --write-tree --no-messages "$source_snapshot" "$TARGET_SHA") \
+              || [ "$merged_tree" != "$SOURCE_TREE" ]; then
+              git log --first-parent --oneline "$base..$TARGET_SHA" > "$target_only_file"
+            fi
           fi
           target_ahead=false
           if [ -s "$target_only_file" ]; then
@@ -295,12 +295,12 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # Only the commits the compare step found the promotion would revert.
+          # Show the target history the comparison could not reconcile.
           commits=$(cat "${RUNNER_TEMP}/promotion-target-only.txt")
           escaped=${commits//'%'/'%25'}
           escaped=${escaped//$'\n'/'%0A'}
           escaped=${escaped//$'\r'/'%0D'}
-          echo "::warning::${TARGET_BRANCH} has commits missing from ${SOURCE_BRANCH}; promotion would revert them: ${escaped}"
+          echo "::warning::Promotion paused: ${SOURCE_BRANCH} could overwrite changes on ${TARGET_BRANCH}. Review these target commits: ${escaped}"
 
           pr=$(gh pr list --repo "$REPO" --base "$TARGET_BRANCH" --head "$PROMOTION_BRANCH" \
             --state open --json number,isCrossRepository --jq 'map(select(.isCrossRepository == false)) | .[0].number // empty')
@@ -328,7 +328,7 @@ jobs:
             --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
           if ! grep -Fqx "$marker" <<< "$existing"; then
             # shellcheck disable=SC2016  # Markdown backticks, not command substitution
-            body=$(printf '%s\n\nPromotion from `%s` to `%s` would revert these target commits until the source contains them:\n\n```\n%s\n```' \
+            body=$(printf '%s\n\nPromotion from `%s` to `%s` could overwrite target changes. Review these target commits and sync any missing changes to the source:\n\n```\n%s\n```' \
               "$marker" "$SOURCE_BRANCH" "$TARGET_BRANCH" "$commits")
             gh pr comment "$pr" --repo "$REPO" --body "$body"
           fi

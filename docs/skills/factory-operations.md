@@ -690,6 +690,15 @@ REMOTE_TREE=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1 | xargs git ca
 [ "$SQUASH_TREE" = "$REMOTE_TREE" ] && echo "no-op, skipping force-push"
 ```
 
+### Compare net target changes before a squash promotion
+
+A target's last forward promotion can share a tree with the source even when
+the branches do not share that commit. Use that checkpoint as the merge base
+for a three-way comparison. A clean merge that produces the current source
+tree proves the net target changes are already present, including when
+several fixes were ported in one squash. Pause on conflicts or a different
+result and report the target commits since the checkpoint for review.
+
 ### Queue-entry guard: avoid branch rewrites when PR is merge-queued
 
 When a promotion PR is enrolled in a merge queue, GitHub locks the head branch and rejects

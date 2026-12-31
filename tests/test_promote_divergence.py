@@ -189,6 +189,31 @@ def test_a_target_fix_the_source_already_has_is_not_divergence(tmp_path):
     assert listed == ""
 
 
+def test_target_fixes_ported_in_one_source_squash(tmp_path):
+    repo = _repo(tmp_path)
+    first = _commit(repo, "testing", "a", "a\n", "source change a")
+    _squash_promote(repo, first)
+    _commit(repo, "main", "fix-a", "fix a\n", "first target fix")
+    target = _commit(repo, "main", "fix-b", "fix b\n", "second target fix")
+    source = _commit(repo, "testing", "b", "b\n", "source change b")
+
+    git(repo, "cherry-pick", "--no-commit", f"{target}~2..{target}")
+    git(repo, "commit", "-qm", "port both target fixes")
+    ported = git(repo, "rev-parse", "HEAD")
+    out, listed = _compare(tmp_path, repo, ported, target)
+    assert "target_ahead=false" in out
+    assert "sync_needed=true" in out
+    assert listed == ""
+
+    git(repo, "reset", "--hard", source)
+    git(repo, "cherry-pick", f"{target}^")
+    partial = git(repo, "rev-parse", "HEAD")
+    out, listed = _compare(tmp_path, repo, partial, target)
+    assert "target_ahead=true" in out
+    assert "sync_needed=false" in out
+    assert "second target fix" in listed
+
+
 def test_a_rollback_on_the_target_is_divergence(tmp_path):
     # A revert of a promotion on the target restores a tree the source once
     # had; the next promotion must not put the reverted change back.
