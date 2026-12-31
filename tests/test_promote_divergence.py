@@ -214,6 +214,20 @@ def test_target_fixes_ported_in_one_source_squash(tmp_path):
     assert "second target fix" in listed
 
 
+def test_a_ported_target_fix_may_be_updated_on_the_source(tmp_path):
+    repo = _repo(tmp_path)
+    first = _commit(repo, "testing", "pin", "v1\n", "pin v1")
+    _squash_promote(repo, first)
+    hotfix = _commit(repo, "main", "pin", "v2\n", "hotfix: pin v2")
+    _commit(repo, "testing", "b", "b\n", "source change b")
+    git(repo, "cherry-pick", hotfix)
+    source = _commit(repo, "testing", "pin", "v3\n", "pin v3")
+    out, listed = _compare(tmp_path, repo, source, hotfix)
+    assert "target_ahead=false" in out
+    assert "sync_needed=true" in out
+    assert listed == ""
+
+
 def test_a_rollback_on_the_target_is_divergence(tmp_path):
     # A revert of a promotion on the target restores a tree the source once
     # had; the next promotion must not put the reverted change back.

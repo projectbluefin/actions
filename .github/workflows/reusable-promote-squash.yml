@@ -252,15 +252,22 @@ jobs:
             # No state in common at all: nothing proves the promotion is safe.
             git log --first-parent --oneline "$TARGET_SHA" -20 > "$target_only_file"
           elif [ "$base" != "$TARGET_SHA" ]; then
-            # Merge the net target changes into the source tree using the
-            # checkpoint as the common base. A clean, unchanged result means
-            # the source already carries the changes, even in one squash.
-            # The temporary commit supplies the merge base on Git 2.39.
-            source_snapshot=$(git -c user.name=promotion-check -c user.email=promotion-check@localhost \
-              commit-tree "$SOURCE_TREE" -p "$base" -m 'Source tree for promotion comparison')
-            if ! merged_tree=$(git merge-tree --write-tree --no-messages "$source_snapshot" "$TARGET_SHA") \
-              || [ "$merged_tree" != "$SOURCE_TREE" ]; then
-              git log --first-parent --oneline "$base..$TARGET_SHA" > "$target_only_file"
+            # A patch already ported to the source may have been edited there
+            # later. Fall back to the tree check for unmatched patches or
+            # target merges, which git cherry cannot account for.
+            patches=$(git cherry "$SOURCE_SHA" "$TARGET_SHA" "$base")
+            merges=$(git rev-list --max-count=1 --merges "$base..$TARGET_SHA" "^$SOURCE_SHA")
+            if [[ "$patches" =~ (^|$'\n')\+ ]] || [ -n "$merges" ]; then
+              # Merge the net target changes into the source tree using the
+              # checkpoint as the common base. A clean, unchanged result means
+              # the source already carries the changes, even in one squash.
+              # The temporary commit supplies the merge base on Git 2.39.
+              source_snapshot=$(git -c user.name=promotion-check -c user.email=promotion-check@localhost \
+                commit-tree "$SOURCE_TREE" -p "$base" -m 'Source tree for promotion comparison')
+              if ! merged_tree=$(git merge-tree --write-tree --no-messages "$source_snapshot" "$TARGET_SHA") \
+                || [ "$merged_tree" != "$SOURCE_TREE" ]; then
+                git log --first-parent --oneline "$base..$TARGET_SHA" > "$target_only_file"
+              fi
             fi
           fi
           target_ahead=false
