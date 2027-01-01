@@ -235,7 +235,7 @@ runs:
 
     - name: Install just
       if: contains(fromJSON(inputs.install-tools), 'just')
-      uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
       with:
         tool: just
 
@@ -245,7 +245,7 @@ runs:
 
     - name: Install ORAS
       if: contains(fromJSON(inputs.install-tools), 'oras')
-      uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+      uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
 
     - name: Install Syft
       if: contains(fromJSON(inputs.install-tools), 'syft')
