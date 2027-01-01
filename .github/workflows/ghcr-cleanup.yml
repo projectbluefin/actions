@@ -37,7 +37,11 @@ jobs:
       # by (`dakota/.github/workflows/execute-release.yml` source_tag,
       # `rollback-stable.yml` skopeo inspect). One regex because use-regex is
       # on; safe-regex2 rejects nested quantifiers, so no group is quantified.
-      GHCR_CLEANUP_KEEP_TAGS: '^(latest|stable|stable-daily|gts|lts|testing|beta)$|^(latest|stable|stable-daily|gts|lts|testing|beta)-[0-9]+$|^(latest|stable|stable-daily|gts|lts|testing|beta)-[0-9]+\.[0-9]{8}$|^[0-9]+$|^[0-9]+\.[0-9]{8}$|^[0-9]+-[0-9]+$|^[0-9]+-[0-9]+\.[0-9]{8}$|^[0-9a-f]{40}$'
+      # Exclude the LTS channel tags on the multi-arch index to keep both
+      # amd64 and arm64 images, including for the 10- and stream10- aliases.
+      # The separately tagged -amd64 and -arm64 LTS copies are different images,
+      # so they are kept by name too.
+      GHCR_CLEANUP_KEEP_TAGS: '^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)$|^stream10$|^(10|stream10)-(hwe|testing|hwe-testing)$|^(10|stream10)-(hwe|testing|hwe-testing)-[0-9]+$|^(lts|lts-hwe|lts-testing|lts-hwe-testing)-(amd64|arm64)$|^(lts|lts-hwe|lts-testing|lts-hwe-testing)-[0-9]+-(amd64|arm64)$|^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)-[0-9]+$|^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)-[0-9]+\.[0-9]{8}$|^[0-9]+$|^[0-9]+\.[0-9]{8}$|^[0-9]+-[0-9]+$|^[0-9]+-[0-9]+\.[0-9]{8}$|^[0-9a-f]{40}$'
     steps:
       - name: Prune old images — bluefin family
         uses: $/bootc-build/ghcr-cleanup
