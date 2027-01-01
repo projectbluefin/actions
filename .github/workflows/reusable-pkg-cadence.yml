@@ -124,6 +124,9 @@ jobs:
 
       - name: Query installed RPMs from stable image
         run: |
+          # Without pipefail a failed query looks like an image with no packages,
+          # and the steps below then erase the saved churn history.
+          set -euo pipefail
           podman pull "${{ inputs.image }}"
           podman run --rm "${{ inputs.image }}" \
             rpm -qa --queryformat '%{NAME}\t%{VERSION}-%{RELEASE}\n' \
