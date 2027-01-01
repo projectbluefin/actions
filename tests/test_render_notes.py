@@ -338,9 +338,22 @@ class TestSectionSupplyChain:
         md = self._call()
         assert "oras discover" in md
 
-    def test_contains_slsa_verifier(self):
+    def test_sbom_pull_uses_only_flags_oras_pull_accepts(self):
+        # `oras pull` has no --artifact-type flag; only `oras discover` does.
         md = self._call()
-        assert "slsa-verifier" in md
+        assert "oras pull ghcr.io/projectbluefin/bluefin@<SBOM_DIGEST>\n" in md
+
+    def test_provenance_command_does_not_need_a_semver_tag(self):
+        # Images are built from a branch and released as e.g. stable-20260101,
+        # which slsa-verifier --source-versioned-tag rejects.
+        md = self._call(tag="stable-20260101")
+        assert "slsa-verifier" not in md
+        assert (
+            "gh attestation verify \\\n"
+            "  oci://ghcr.io/projectbluefin/bluefin@sha256:abc123def456 \\\n"
+            "  --repo projectbluefin/bluefin \\\n"
+            "  --cert-identity-regex '^https://github\\.com/projectbluefin/'\n"
+        ) in md
 
     def test_cert_regexp_injected(self):
         md = self._call(cert_regexp="^https://github.com/myorg/")
@@ -447,7 +460,7 @@ class TestSupplyChainCollapsed:
         )
         assert "cosign verify" in md
         assert "oras discover" in md
-        assert "slsa-verifier" in md
+        assert "gh attestation verify" in md
 
 
 GITHUB_NOTES_BODY = """\

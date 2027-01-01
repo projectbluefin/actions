@@ -325,14 +325,14 @@ def _section_supply_chain(
     Supply chain verification section using CNCF / OpenSSF tools:
       - cosign   (Sigstore, CNCF ecosystem) — image signature & attestations
       - oras     (CNCF graduated)           — SBOM OCI referrer
-      - slsa-verifier (OpenSSF)             — SLSA Build L2 provenance
+      - gh       (GitHub CLI)               — SLSA Build L2 provenance
 
     Install all three via Homebrew:
-        brew install cosign oras slsa-verifier
+        brew install cosign oras gh
     Or see:
         https://github.com/sigstore/cosign
         https://oras.land
-        https://github.com/slsa-framework/slsa-verifier
+        https://cli.github.com
     """
     image_at_digest = f"{image}@{digest}"
     asset_link = (
@@ -364,7 +364,7 @@ Every artifact below is verifiable without trusting this release page.
 **Tools required** — install via Homebrew or see links in each section:
 
 ```bash
-brew install cosign oras slsa-verifier
+brew install cosign oras gh
 ```
 
 ---
@@ -399,9 +399,7 @@ oras discover \\
   {image_at_digest}
 
 # Pull the SBOM to disk (replace SBOM_DIGEST with the digest from above)
-oras pull \\
-  --artifact-type application/vnd.spdx+json \\
-  {image}@<SBOM_DIGEST>
+oras pull {image}@<SBOM_DIGEST>
 ```
 
 {asset_note}
@@ -427,15 +425,16 @@ cosign verify-attestation \\
 
 ### 4 — Verify SLSA Build L2 provenance
 
-[slsa-verifier](https://github.com/slsa-framework/slsa-verifier) (OpenSSF)
-checks that this image was built by the expected workflow on the expected
-source repository — not on a developer's laptop or a forked CI runner.
+[`gh attestation verify`](https://cli.github.com/manual/gh_attestation_verify)
+(GitHub CLI, needs `gh auth login` first) checks that this image was built by
+the expected workflow on the expected source repository — not on a developer's
+laptop or a forked CI runner.
 
 ```bash
-slsa-verifier verify-image \\
-  {image_at_digest} \\
-  --source-uri 'github.com/{repo}' \\
-  --source-versioned-tag '{tag}'
+gh attestation verify \\
+  oci://{image_at_digest} \\
+  --repo {repo} \\
+  --cert-identity-regex '{cert_regexp}'
 ```
 
 You can also inspect the raw provenance:
