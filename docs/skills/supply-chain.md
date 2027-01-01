@@ -369,6 +369,11 @@ SARIF results to the GitHub Security tab (always, even when the scan passes), pa
 Trivy JSON output for CRITICAL findings, and can optionally open a GitHub issue with the
 affected packages, CVE IDs, installed versions, and fixed versions.
 
+**Scanner versions:** `scan-image` passes `version:` to both Trivy steps, because the default
+inside `trivy-action` can stay behind Trivy's own security releases. Renovate does not track that
+value, so bump both steps together by hand. Syft versions are tracked by a custom manager in
+`.github/renovate.json5`.
+
 **Fail-closed on scan crashes:** when Trivy crashes (e.g. DB missing CPE indices for a new OS
 family), it does not produce `trivy-results.json`. The summarize step treats a missing results
 file as a **scan failure** (exit 1, `::error::` annotation), not as "no CVEs detected". This

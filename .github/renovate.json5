@@ -16,6 +16,21 @@
     "enabled": false
   },
 
+  // Renovate updates the sbom-action pin but not the Syft program it downloads,
+  // whether the version is a literal or an input default.
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^bootc-build/.+/action\\.yml$/", "/^\\.github/workflows/.+\\.yml$/"],
+      "matchStrings": [
+        "syft-version: (?<currentValue>v[0-9.]+)",
+        "syft[-_]version:\\s+description: [^\\n]+\\s+default: \"(?<currentValue>v[0-9.]+)\""
+      ],
+      "depNameTemplate": "anchore/syft",
+      "datasourceTemplate": "github-releases"
+    }
+  ],
+
   "packageRules": [
     {
       "automerge": true,
