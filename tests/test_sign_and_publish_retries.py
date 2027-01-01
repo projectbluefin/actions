@@ -1,5 +1,7 @@
 """Protect signing and attestation retries against transient transparency log failures."""
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -43,3 +45,17 @@ def test_attestation_retry_chain(prefix, action, condition, parameters):
             wait = all_steps[all_steps.index(step) - 1]
             assert wait["if"] == expected
             assert wait["run"] == f"sleep {60 * (n - 1)}"
+
+
+@pytest.mark.parametrize("failures,returncode,calls", [(0, 0, 1), (2, 0, 3), (4, 1, 4)])
+def test_signature_verification_is_retried(tmp_path, failures, returncode, calls):
+    script = next(s for s in steps() if s.get("name") == "Verify signature")["run"]
+    log = tmp_path / "calls"
+    stubs = (
+        f'cosign() {{ echo "$*" >> "{log}"; [ "$(wc -l < "{log}")" -gt {failures} ]; }}\n'
+        "sleep() { :; }\n"
+    )
+    env = {**os.environ, "IMAGE": "img", "DIGEST": "sha256:0", "CERT_IDENTITY_REGEXP": "id"}
+    result = subprocess.run(["bash", "-c", stubs + script], env=env, capture_output=True, text=True)
+    assert result.returncode == returncode, result.stderr
+    assert len(log.read_text().splitlines()) == calls

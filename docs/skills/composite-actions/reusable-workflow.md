@@ -549,7 +549,7 @@ Do not use this skill to:
 - Passing bare unvalidated JSON strings into matrix dimensions without decoding.
 - Resolving image digests multiple times across gates instead of carrying a single resolved digest.
 - Mismatched `projectbluefin/testsuite` e2e pins between the release gate and consuming repos.
-- `secrets: inherit` on a call to a reusable workflow that reads no `secrets.*`. `GITHUB_TOKEN` is always available to the called workflow, and keyless `cosign verify` needs no secret. Pass only the secrets the called workflow reads, by name.
+- `secrets: inherit` on a call to a reusable workflow that reads no `secrets.*`. `GITHUB_TOKEN` is always available to the called workflow, and keyless `cosign verify` needs no secret. Pass only the secrets the called workflow reads, by name. This requires the called workflow to declare them under `on.workflow_call.secrets`; `reusable-execute-release.yml` does not declare `DISCORD_RELEASES_WEBHOOK` yet, so its callers still need `secrets: inherit` for release notifications.
 
 ## Verification
 
@@ -558,4 +558,4 @@ Do not use this skill to:
 - [ ] Internal composite action invocations use `$/bootc-build/...` self-repo syntax.
 - [ ] Output digests are verified immutable SHA-256 strings (`sha256:...`).
 - [ ] Actionlint and consumer contract checks pass without errors.
-- [ ] Every reusable-workflow call passes only the secrets the called workflow reads, by name; `.github/zizmor.yml` has no `secrets-inherit` entry.
+- [ ] Every reusable-workflow call in this repository's workflows passes only the secrets the called workflow reads, by name; `.github/zizmor.yml` has no `secrets-inherit` entry.

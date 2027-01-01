@@ -105,6 +105,18 @@ The reusable workflow first builds the squash PR and runs the release gate. Its
 Cosign or E2E failure therefore cannot race with queue enrollment. Do not move
 enrollment back into the PR-construction job.
 
+The squash promotion replaces the target tree with the source tree, so any
+work that is only on the target would be silently reverted. Ancestry cannot
+tell: every squash promotion leaves a commit on the target that the source
+never contains, and finpilot never merges stable back into main. Instead the
+compare step finds the last forward promotion or sync checkpoint and checks
+whether the source already carries the target's changes. See
+“Compare net target changes before a squash promotion” below. When the check
+blocks a promotion, the workflow withdraws automatic enrollment, warns, and
+posts one comment per source/target SHA pair with the target commits since the
+checkpoint for review. If there is no shared checkpoint, it lists up to 20
+recent target commits.
+
 `enablePullRequestAutoMerge` is blocked when the target branch has a merge queue
 ruleset. `use_merge_queue: true` selects `enqueuePullRequest`; it does not decide
 whether a release window is open.
@@ -252,7 +264,7 @@ Coverage for both:
 
 ### Bound the run fetch by the window, not by a run count
 
-**`gh run list` must carry `--created ">=${CUTOFF_ISO}"`.** The monitor used to fetch each
+Use a date bound for each `gh run list` call. The monitor used to fetch each
 pipeline's most recent 100 runs and then discard everything older than the 24h window
 client-side. That makes the sample a function of run volume rather than of the window: once a
 pipeline produces more runs than the fetch limit inside the window, the oldest in-window runs
@@ -266,14 +278,18 @@ fetch slots on the way to being thrown away.
 
 Rules:
 
-- `CUTOFF_ISO` and `CUTOFF_EPOCH` are both derived from `WINDOW_HOURS`, so the server-side fetch
-  bound and the client-side cutoff cannot drift apart.
+- The rate-window fetch uses `--created ">=${CUTOFF_ISO}"`. Both this bound and the client-side
+  `CUTOFF_EPOCH` are derived from `WINDOW_HOURS`, so the two cutoffs cannot drift apart.
+- When the rate sample is nonempty but below `MIN_RUNS`, the streak fetch uses
+  `--created ">=${STREAK_CUTOFF_ISO}"`. Its longer `STREAK_DAYS` look-back lets infrequent
+  pipelines detect consecutive failures across days. Runs outside the rate window count only
+  toward the streak.
 - Keep the client-side cutoff filter. `--created` is a search qualifier applied by the API, not a
   guarantee about the returned set; the rate must be computed over exactly the window the alert
   claims. Verified equal on all 10 monitored pipelines over a 7-day window before relying on it.
-- `RUN_FETCH_LIMIT` still caps the fetch, and saturating it (`fetched >= RUN_FETCH_LIMIT`) emits
-  a `::warning::` naming the pipeline. A truncated sample is reported, never passed off as a
-  complete window.
+- `RUN_FETCH_LIMIT` caps each fetch. Check each raw response count before filtering or
+  deduplicating. A count at or above the cap emits a `::warning::` naming the pipeline and
+  identifying which window may be incomplete.
 - Emit that warning on **stderr**. `monitor_pipeline()` writes its result JSON to stdout and the
   caller captures it; a workflow command on stdout would corrupt the captured JSON. The runner
   parses `::warning::` from both streams, so `>&2` costs nothing.
@@ -680,6 +696,21 @@ SQUASH_TREE=$(git rev-parse HEAD^{tree})
 REMOTE_TREE=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1 | xargs git cat-file -p | grep tree | cut -d' ' -f2)
 [ "$SQUASH_TREE" = "$REMOTE_TREE" ] && echo "no-op, skipping force-push"
 ```
+
+### Compare net target changes before a squash promotion
+
+A target's last forward promotion can share a tree with the source even when
+the branches do not share that commit. Compare the source ancestry of both
+the latest and first occurrence of each matching tree. The first occurrence
+preserves the forward order when the source later reverts to an older tree.
+Compare patches only with source commits after the checkpoint. An older
+source revert can match a new target rollback.
+A patch already ported to the source can be edited there later.
+If any target patch is unmatched or the range contains a merge absent from the
+source, use the checkpoint as the base for a three-way tree comparison.
+A clean merge that produces the current source tree allows promotion, including
+when several fixes were ported in one squash. Pause on conflicts or a different
+result and report the target commits since the checkpoint for review.
 
 ### Queue-entry guard: avoid branch rewrites when PR is merge-queued
 
