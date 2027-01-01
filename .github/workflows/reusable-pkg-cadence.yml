@@ -33,7 +33,7 @@ name: Reusable — Update package cadence intervals
 #
 # Files maintained in the consumer repo (state branch cadence/state-<target_branch>,
 # with fallback to <target_branch> when absent):
-#   files/pkg-versions.json, files/pkg-churn.json — snapshot & 90-day churn counts
+#   files/pkg-versions.json, files/pkg-churn.json — snapshot & rolling 90-day change dates
 #   files/pkg-intervals.tsv — derived intervals, PR'd to <target_branch> on change
 #
 # The bootc-build/apply-pkg-intervals action in reusable-build.yml reads
@@ -168,19 +168,28 @@ jobs:
           cutoff = (datetime.utcnow() - timedelta(days=WINDOW_DAYS)).strftime('%Y-%m-%d')
           for name in list(churn.keys()):
               if name not in current:
-                  del churn[name]; continue
-              if churn[name].get('window_start', TODAY) < cutoff:
-                  churn[name]['changes'] = 0
-                  churn[name]['window_start'] = TODAY
-
-          for name in changed_pkgs:
-              churn.setdefault(name, {'changes': 0, 'window_start': TODAY})
-              churn[name]['changes'] = churn[name].get('changes', 0) + 1
+                  del churn[name]
 
           for name in current:
               # No 'interval' default: a package seen for the first time must reach
               # bootstrap_interval() below instead of being pinned to monthly.
-              churn.setdefault(name, {'changes': 0, 'window_start': TODAY})
+              entry = churn.setdefault(name, {'window_start': TODAY})
+              # window_start is when tracking began; it never resets.
+              entry.setdefault('window_start', TODAY)
+              if 'change_dates' not in entry:
+                  # Older files hold only a count: spread those changes evenly
+                  # since window_start so they age out gradually.
+                  start = datetime.strptime(entry['window_start'], '%Y-%m-%d')
+                  span = datetime.strptime(TODAY, '%Y-%m-%d') - start
+                  count = entry.get('changes', 0)
+                  entry['change_dates'] = [
+                      (start + span * (i + 1) / count).strftime('%Y-%m-%d')
+                      for i in range(count)
+                  ]
+              if name in changed_pkgs:
+                  entry['change_dates'].append(TODAY)
+              entry['change_dates'] = [d for d in entry['change_dates'] if d >= cutoff]
+              entry['changes'] = len(entry['change_dates'])
 
           # Bootstrap heuristics (used until 4+ weeks of data exist)
           WEEKLY_PAT    = re.compile(r'^(tailscale|bootc|distrobox|fastfetch|starship|uupd|ublue-update|topgrade)$')
@@ -314,3 +323,20 @@ jobs:
           else
             echo "Updated existing open cadence PR for $TARGET_BRANCH on $BRANCH"
           fi
+
+      # The derived intervals match the target branch again, so a PR still open
+      # from an earlier run proposes values that are no longer true.
+      - name: Close stale cadence PR
+        if: steps.changes.outputs.changed == 'false'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_REPO: ${{ inputs.repo }}
+        run: |
+          set -euo pipefail
+          BRANCH="cadence/update-intervals-${TARGET_BRANCH}"
+          numbers="$(gh pr list --repo "$TARGET_REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --state open --json number,isCrossRepository -q '.[] | select(.isCrossRepository | not) | .number')"
+          for number in $numbers; do
+            gh pr close "$number" --repo "$TARGET_REPO" \
+              --comment "Closing: the latest package intervals match ${TARGET_BRANCH} again, so this update is out of date. A new PR opens if they change."
+          done
