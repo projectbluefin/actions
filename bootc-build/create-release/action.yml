@@ -291,6 +291,42 @@ runs:
           echo "rendered=true" >> "$GITHUB_OUTPUT"
         fi
 
+    # ── Fetch desktop screenshot (best-effort) ────────────────────────────────
+    - name: Fetch desktop screenshot
+      id: desktop-screenshot
+      if: inputs.enable-desktop-screenshot != 'false'
+      shell: bash
+      env:
+        IMAGE:  ${{ inputs.image }}
+        DIGEST: ${{ inputs.digest }}
+      run: |
+        set -euo pipefail
+        SLUG=$(printf '%s' "${IMAGE}" | sed -E 's#^[^/]+/[^/]+/##; s/:.*$//; s/-(hwe-nvidia|hwe|nvidia)$//')
+        rm -rf _screenshot_tmp desktop-screenshot.png
+
+        if command -v oras >/dev/null 2>&1 && [[ "${DIGEST}" =~ ^sha256:([0-9a-f]{12}) ]]; then
+          mkdir -p _screenshot_tmp
+          oras pull "ghcr.io/projectbluefin/testsuite/desktop-screenshot:digest-${BASH_REMATCH[1]}-smoke" -o _screenshot_tmp/ || true
+          PNG_FILE=$(find _screenshot_tmp -type f -name '*.png' -print -quit || true)
+          if [[ -n "${PNG_FILE}" ]]; then
+            cp "${PNG_FILE}" desktop-screenshot.png
+          fi
+        fi
+
+        if [[ ! -s desktop-screenshot.png ]]; then
+          curl -fsSL --max-time 15 \
+            "https://projectbluefin.github.io/testsuite/screenshots/${SLUG}-testing-smoke-latest.png" \
+            -o desktop-screenshot.png || rm -f desktop-screenshot.png
+        fi
+
+        if [[ -s desktop-screenshot.png ]]; then
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "Fetched desktop-screenshot.png"
+        else
+          echo "found=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::Desktop screenshot unavailable — falling back to URL in release notes"
+        fi
+
     # ── Render release notes ──────────────────────────────────────────────────
     - name: Render release notes
       shell: bash
@@ -307,11 +343,14 @@ runs:
         SBOM_FILENAME: ${{ inputs.sbom-filename }}
         ACTION_PATH:   ${{ github.action_path }}
         ENABLE_SCREENSHOT: ${{ inputs.enable-desktop-screenshot }}
+        SCREENSHOT_FOUND:  ${{ steps.desktop-screenshot.outputs.found }}
       run: |
         set -euo pipefail
         SCREENSHOT_ARG=()
         if [[ "${ENABLE_SCREENSHOT}" == "false" ]]; then
           SCREENSHOT_ARG=(--skip-screenshot)
+        elif [[ "${SCREENSHOT_FOUND:-false}" == "true" ]]; then
+          SCREENSHOT_ARG=(--screenshot-asset desktop-screenshot.png)
         fi
         CARD_ARG=()
         [[ "${{ steps.card.outputs.rendered }}" == "false" ]] && CARD_ARG=(--skip-card)
@@ -388,6 +427,7 @@ runs:
         OVERFLOW_FOUND: ${{ steps.overflow.outputs.found }}
         SBOM_FILENAME: ${{ steps.sbom-name.outputs.filename }}
         CARD_RENDERED: ${{ steps.card.outputs.rendered }}
+        SCREENSHOT_FOUND: ${{ steps.desktop-screenshot.outputs.found }}
       run: |
         set -euo pipefail
 
@@ -419,6 +459,11 @@ runs:
           CARD_ASSETS+=("release-card-dark.png")
         fi
 
+        SCREENSHOT_ASSETS=()
+        if [[ "${SCREENSHOT_FOUND:-false}" == "true" ]]; then
+          SCREENSHOT_ASSETS+=("desktop-screenshot.png")
+        fi
+
         TARGET_ARGS=()
         if [[ -n "${TARGET_SHA}" ]]; then
           TARGET_ARGS=(--target "${TARGET_SHA}")
@@ -431,6 +476,7 @@ runs:
           ${DRAFT_FLAG} \
           ${PRERELEASE_FLAG} \
           "${CARD_ASSETS[@]}" \
+          "${SCREENSHOT_ASSETS[@]}" \
           "${SBOM_FILENAME}" \
           "${OVERFLOW_ASSETS[@]}" \
           | tail -n1)
@@ -458,4 +504,4 @@ runs:
     - name: Cleanup
       if: always()
       shell: bash
-      run: rm -f _versions.json _notable_packages.json _variants.json _extra_components.json _github_notes.json release-notes-full.md _card_placeholder
+      run: rm -rf _versions.json _notable_packages.json _variants.json _extra_components.json _github_notes.json release-notes-full.md _card_placeholder desktop-screenshot.png _screenshot_tmp
