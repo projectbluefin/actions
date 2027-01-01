@@ -39,7 +39,7 @@ jobs:
       # on; safe-regex2 rejects nested quantifiers, so no group is quantified.
       # Exclude the LTS channel tags on the multi-arch index to keep both
       # amd64 and arm64 images, including for the 10- and stream10- aliases.
-      GHCR_CLEANUP_KEEP_TAGS: '^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)$|^(10-|stream10-)(lts|lts-hwe|lts-testing|lts-hwe-testing)$|^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)-[0-9]+$|^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)-[0-9]+\.[0-9]{8}$|^[0-9]+$|^[0-9]+\.[0-9]{8}$|^[0-9]+-[0-9]+$|^[0-9]+-[0-9]+\.[0-9]{8}$|^[0-9a-f]{40}$'
+      GHCR_CLEANUP_KEEP_TAGS: '^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)$|^(10|stream10)-(hwe|testing|hwe-testing)$|^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)-[0-9]+$|^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)-[0-9]+\.[0-9]{8}$|^[0-9]+$|^[0-9]+\.[0-9]{8}$|^[0-9]+-[0-9]+$|^[0-9]+-[0-9]+\.[0-9]{8}$|^[0-9a-f]{40}$'
     steps:
       - name: Prune old images — bluefin family
         uses: $/bootc-build/ghcr-cleanup
