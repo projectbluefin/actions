@@ -105,6 +105,18 @@ The reusable workflow first builds the squash PR and runs the release gate. Its
 Cosign or E2E failure therefore cannot race with queue enrollment. Do not move
 enrollment back into the PR-construction job.
 
+The squash promotion replaces the target tree with the source tree, so any
+work that is only on the target would be silently reverted. Ancestry cannot
+tell: every squash promotion leaves a commit on the target that the source
+never contains, and finpilot never merges stable back into main. Instead the
+compare step finds the last forward promotion or sync checkpoint and checks
+whether the source already carries the target's changes. See
+“Compare net target changes before a squash promotion” below. When the check
+blocks a promotion, the workflow withdraws automatic enrollment, warns, and
+posts one comment per source/target SHA pair with the target commits since the
+checkpoint for review. If there is no shared checkpoint, it lists up to 20
+recent target commits.
+
 `enablePullRequestAutoMerge` is blocked when the target branch has a merge queue
 ruleset. `use_merge_queue: true` selects `enqueuePullRequest`; it does not decide
 whether a release window is open.
@@ -684,6 +696,21 @@ SQUASH_TREE=$(git rev-parse HEAD^{tree})
 REMOTE_TREE=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1 | xargs git cat-file -p | grep tree | cut -d' ' -f2)
 [ "$SQUASH_TREE" = "$REMOTE_TREE" ] && echo "no-op, skipping force-push"
 ```
+
+### Compare net target changes before a squash promotion
+
+A target's last forward promotion can share a tree with the source even when
+the branches do not share that commit. Compare the source ancestry of both
+the latest and first occurrence of each matching tree. The first occurrence
+preserves the forward order when the source later reverts to an older tree.
+Compare patches only with source commits after the checkpoint. An older
+source revert can match a new target rollback.
+A patch already ported to the source can be edited there later.
+If any target patch is unmatched or the range contains a merge absent from the
+source, use the checkpoint as the base for a three-way tree comparison.
+A clean merge that produces the current source tree allows promotion, including
+when several fixes were ported in one squash. Pause on conflicts or a different
+result and report the target commits since the checkpoint for review.
 
 ### Queue-entry guard: avoid branch rewrites when PR is merge-queued
 
