@@ -252,7 +252,7 @@ Coverage for both:
 
 ### Bound the run fetch by the window, not by a run count
 
-**`gh run list` must carry `--created ">=${CUTOFF_ISO}"`.** The monitor used to fetch each
+Use a date bound for each `gh run list` call. The monitor used to fetch each
 pipeline's most recent 100 runs and then discard everything older than the 24h window
 client-side. That makes the sample a function of run volume rather than of the window: once a
 pipeline produces more runs than the fetch limit inside the window, the oldest in-window runs
@@ -266,14 +266,18 @@ fetch slots on the way to being thrown away.
 
 Rules:
 
-- `CUTOFF_ISO` and `CUTOFF_EPOCH` are both derived from `WINDOW_HOURS`, so the server-side fetch
-  bound and the client-side cutoff cannot drift apart.
+- The rate-window fetch uses `--created ">=${CUTOFF_ISO}"`. Both this bound and the client-side
+  `CUTOFF_EPOCH` are derived from `WINDOW_HOURS`, so the two cutoffs cannot drift apart.
+- When the rate sample is nonempty but below `MIN_RUNS`, the streak fetch uses
+  `--created ">=${STREAK_CUTOFF_ISO}"`. Its longer `STREAK_DAYS` look-back lets infrequent
+  pipelines detect consecutive failures across days. Runs outside the rate window count only
+  toward the streak.
 - Keep the client-side cutoff filter. `--created` is a search qualifier applied by the API, not a
   guarantee about the returned set; the rate must be computed over exactly the window the alert
   claims. Verified equal on all 10 monitored pipelines over a 7-day window before relying on it.
-- `RUN_FETCH_LIMIT` still caps the fetch, and saturating it (`fetched >= RUN_FETCH_LIMIT`) emits
-  a `::warning::` naming the pipeline. A truncated sample is reported, never passed off as a
-  complete window.
+- `RUN_FETCH_LIMIT` caps each fetch. Check each raw response count before filtering or
+  deduplicating. A count at or above the cap emits a `::warning::` naming the pipeline and
+  identifying which window may be incomplete.
 - Emit that warning on **stderr**. `monitor_pipeline()` writes its result JSON to stdout and the
   caller captures it; a workflow command on stdout would corrupt the captured JSON. The runner
   parses `::warning::` from both streams, so `>&2` costs nothing.
