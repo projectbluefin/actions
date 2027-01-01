@@ -101,6 +101,19 @@ PROTECTED_TAG_SAMPLES = (
     "stable-daily",
     "gts",
     "lts",
+    "lts-hwe",
+    "lts-testing",
+    "lts-hwe-testing",
+    "10-lts",
+    "10-lts-hwe",
+    "10-lts-testing",
+    "10-lts-hwe-testing",
+    "stream10-lts",
+    "stream10-lts-hwe",
+    "stream10-lts-testing",
+    "stream10-lts-hwe-testing",
+    "lts-hwe-20260810",
+    "lts-testing-44.20260810",
     "testing",
     "beta",
     "stable-44.20260810",  # promotion build: <stream>-<fedora>.<YYYYMMDD>
@@ -116,6 +129,9 @@ PROTECTED_TAG_SAMPLES = (
 
 # Tags the backlog cleanup exists to remove.
 DELETABLE_TAG_SAMPLES = (
+    "lts-hwe-preview",
+    "stream10-lts-testing-old",
+    "pr-123-10-lts",
     "abc1234",  # short commit tag from generate-tags; only full SHAs are rollback targets
     "abc1234-latest-44.20260810",  # commit tag from generate-tags
     "pr-123-testing-44.20260810",  # PR image tag

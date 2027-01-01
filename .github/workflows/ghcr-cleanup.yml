@@ -37,7 +37,9 @@ jobs:
       # by (`dakota/.github/workflows/execute-release.yml` source_tag,
       # `rollback-stable.yml` skopeo inspect). One regex because use-regex is
       # on; safe-regex2 rejects nested quantifiers, so no group is quantified.
-      GHCR_CLEANUP_KEEP_TAGS: '^(latest|stable|stable-daily|gts|lts|testing|beta)$|^(latest|stable|stable-daily|gts|lts|testing|beta)-[0-9]+$|^(latest|stable|stable-daily|gts|lts|testing|beta)-[0-9]+\.[0-9]{8}$|^[0-9]+$|^[0-9]+\.[0-9]{8}$|^[0-9]+-[0-9]+$|^[0-9]+-[0-9]+\.[0-9]{8}$|^[0-9a-f]{40}$'
+      # Exclude the LTS channel tags on the multi-arch index to keep both
+      # amd64 and arm64 images, including for the 10- and stream10- aliases.
+      GHCR_CLEANUP_KEEP_TAGS: '^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)$|^(10-|stream10-)(lts|lts-hwe|lts-testing|lts-hwe-testing)$|^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)-[0-9]+$|^(latest|stable|stable-daily|gts|lts|lts-hwe|lts-testing|lts-hwe-testing|testing|beta)-[0-9]+\.[0-9]{8}$|^[0-9]+$|^[0-9]+\.[0-9]{8}$|^[0-9]+-[0-9]+$|^[0-9]+-[0-9]+\.[0-9]{8}$|^[0-9a-f]{40}$'
     steps:
       - name: Prune old images — bluefin family
         uses: $/bootc-build/ghcr-cleanup
