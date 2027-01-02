@@ -376,6 +376,9 @@ both repositories. When the GitHub API lookup fails, Renovate can read public ta
 `git ls-remote`. That lookup lacks release timestamps, so set
 `minimumReleaseAgeBehaviour` to `timestamp-optional` on both rules. Otherwise Renovate
 keeps undated updates pending indefinitely when a minimum release age applies.
+Undated tags skip the three-day wait. Keep both scanner updates in a separate
+group with `automerge: false` and `needs-owner-merge`. Match their original names
+with `matchDepNames` after the lookup rules replace `packageName` with a Git URL.
 Check that each update covers both steps and that the action's full commit SHA matches
 the commit behind its version tag.
 

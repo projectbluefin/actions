@@ -40,13 +40,20 @@ def test_both_trivy_steps_pin_the_same_version():
 
 
 @pytest.mark.parametrize("package", ["aquasecurity/trivy-action", "aquasecurity/trivy"])
-def test_renovate_accepts_undated_trivy_git_tags(package):
+def test_renovate_accepts_undated_trivy_git_tags_for_manual_review(package):
     rules = _renovate_config()["packageRules"]
     (rule,) = [r for r in rules if package in r.get("matchPackageNames", [])]
     assert rule["matchPackageNames"] == [package]
     assert rule["overrideDatasource"] == "git-tags"
     assert rule["minimumReleaseAgeBehaviour"] == "timestamp-optional"
     assert rule["overridePackageName"] == f"https://github.com/{package}.git"
+
+    (review,) = [r for r in rules if package in r.get("matchDepNames", [])]
+    assert rules.index(review) > rules.index(rule)
+    assert review["matchManagers"] == ["github-actions"]
+    assert review["groupName"] == "trivy scanner"
+    assert review["automerge"] is False
+    assert "needs-owner-merge" in review["addLabels"]
 
 
 def test_renovate_tracks_every_syft_version():

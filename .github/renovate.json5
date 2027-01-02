@@ -69,6 +69,15 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional",
       "overridePackageName": "https://github.com/aquasecurity/trivy.git"
     },
+    // Undated tags bypass the three-day wait. Require owner review and keep
+    // Trivy out of the automerge group. The URL overrides change packageName.
+    {
+      "matchManagers": ["github-actions"],
+      "matchDepNames": ["aquasecurity/trivy-action", "aquasecurity/trivy"],
+      "groupName": "trivy scanner",
+      "automerge": false,
+      "addLabels": ["needs-owner-merge"]
+    },
     // First-party self-references must stay on the floating @v1 tag, which this
     // repo's release process advances deliberately. config:best-practices pulls in
     // helpers:pinGitHubActionDigests, which would otherwise pin and then bump
