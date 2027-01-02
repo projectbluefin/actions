@@ -54,6 +54,18 @@
       "matchDepNames": ["python"],
       "enabled": false
     },
+    // GitHub API access can be restricted even when public Git tags are readable.
+    // git-tags can fall back to git ls-remote and resolve the action's commit SHA.
+    {
+      "matchPackageNames": ["aquasecurity/trivy-action"],
+      "overrideDatasource": "git-tags",
+      "overridePackageName": "https://github.com/aquasecurity/trivy-action.git"
+    },
+    {
+      "matchPackageNames": ["aquasecurity/trivy"],
+      "overrideDatasource": "git-tags",
+      "overridePackageName": "https://github.com/aquasecurity/trivy.git"
+    },
     // First-party self-references must stay on the floating @v1 tag, which this
     // repo's release process advances deliberately. config:best-practices pulls in
     // helpers:pinGitHubActionDigests, which would otherwise pin and then bump
