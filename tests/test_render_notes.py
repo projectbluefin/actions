@@ -316,17 +316,28 @@ class TestSectionSupplyChain:
         md = self._call()
         assert "sha256:abc123def456" in md
 
-    def test_full_sbom_is_promised_when_packages_exist(self):
+    def test_release_asset_noted_without_promising_digest_sbom_artifacts(self):
         md = self._call()
-        assert "ships a full SPDX-JSON SBOM" in md
-        assert "The SBOM is also attached to this release" in md
+        assert "The SBOM is attached to this release as" in md
+        assert "ships a full" not in md
+        assert "The SBOM is also" not in md
+        assert "The SBOM (" not in md
+        assert "is attached to the image as an" not in md
+        assert "is also stored as a signed" not in md
+        assert "steps 2 and 3 below may find nothing" in md
+        assert "If an SBOM ([SPDX 2.3 JSON](https://spdx.dev/)) was attached to this image" in md
+        assert "If a signed\n[GitHub SBOM attestation]" in md
 
     def test_empty_sbom_is_not_promised(self):
         md = self._call(total=0)
         assert "ships a full" not in md
         assert "The SBOM is also" not in md
+        assert "The SBOM is attached to this release" not in md
         assert "The SBOM (" not in md
         assert "lists no packages" in md
+        assert "is not available" in md
+        assert "If an SBOM ([SPDX 2.3 JSON](https://spdx.dev/)) was attached to this image" in md
+        assert "If a signed\n[GitHub SBOM attestation]" in md
         # Signature verification does not depend on the package list.
         assert "cosign verify" in md
 

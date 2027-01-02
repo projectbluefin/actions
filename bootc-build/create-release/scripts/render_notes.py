@@ -339,27 +339,32 @@ def _section_supply_chain(
         f"[`{sbom_filename}`](https://github.com/{repo}/releases/download/{tag}/{sbom_filename})"
     )
 
-    # With no packages, the release asset is a stand-in and we cannot tell
-    # whether the image itself carries an SBOM, so promise neither.
+    # render_notes.py only reads the release SBOM file; it does not inspect the
+    # image digest in the registry or attestation store. Published images may
+    # lack an OCI SBOM referrer or a signed SBOM attestation even when the
+    # release asset lists packages (e.g. inline-generated release SBOMs,
+    # best-effort build steps, or SBOMs over GitHub's 16 MiB attestation cap),
+    # so steps 2 and 3 always use conditional wording.
     if total:
-        intro = "This image is signed, attested, and ships a full SPDX-JSON SBOM."
-        referrer = "The SBOM ([SPDX 2.3 JSON](https://spdx.dev/)) is attached to the image as an"
-        asset_note = f"The SBOM is also attached to this release as\n{asset_link}."
-        attestation = "The SBOM is also stored as a signed"
+        intro = (
+            "This image is signed and attested, and an SPDX-JSON SBOM is attached to this\n"
+            "release. Not every image digest carries an OCI SBOM referrer or a signed SBOM\n"
+            "attestation, so steps 2 and 3 below may find nothing."
+        )
+        asset_note = f"The SBOM is attached to this release as\n{asset_link}."
     else:
         intro = (
             "This image is signed and attested. The package list (SBOM) for this release\n"
-            "is not available, so the SBOM steps below may find nothing."
+            "is not available, so steps 2 and 3 below may find nothing."
         )
-        referrer = "If an SBOM ([SPDX 2.3 JSON](https://spdx.dev/)) was published, it is attached to the image as an"
         asset_note = f"The {asset_link}\nfile attached to this release lists no packages."
-        attestation = "If an SBOM was published, it is also stored as a signed"
 
     body = f"""\
 ## Supply chain
 
 {intro}
-Every artifact below is verifiable without trusting this release page.
+Each verification step below checks the registry or transparency log directly,
+without trusting this release page.
 
 **Tools required** — install via Homebrew or see links in each section:
 
@@ -388,7 +393,8 @@ image will produce a verification error.
 
 ### 2 — Fetch and inspect the SBOM
 
-{referrer}
+If an SBOM ([SPDX 2.3 JSON](https://spdx.dev/)) was attached to this image
+digest, it can be fetched as an
 [OCI referrer](https://oras.land) using
 [ORAS](https://github.com/oras-project/oras) (CNCF graduated project).
 
@@ -408,9 +414,9 @@ oras pull {image}@<SBOM_DIGEST>
 
 ### 3 — Verify the SBOM attestation
 
-{attestation}
+If a signed
 [GitHub SBOM attestation](https://docs.github.com/en/actions/security-guides/using-artifact-attestations-to-establish-provenance-for-builds)
-in the Sigstore transparency log.
+was published for this image digest, verify it in the Sigstore transparency log.
 
 ```bash
 cosign verify-attestation \\
