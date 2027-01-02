@@ -373,8 +373,11 @@ affected packages, CVE IDs, installed versions, and fixed versions.
 `trivy-action` can lag behind Trivy's security releases. Renovate detects the action and
 the scanner separately. The package rules in `.github/renovate.json5` use `git-tags` for
 both repositories. When the GitHub API lookup fails, Renovate can read public tags with
-`git ls-remote`. Check that each update covers both steps and that the action's full commit
-SHA matches the commit behind its version tag.
+`git ls-remote`. That lookup lacks release timestamps, so set
+`minimumReleaseAgeBehaviour` to `timestamp-optional` on both rules. Otherwise Renovate
+keeps undated updates pending indefinitely when a minimum release age applies.
+Check that each update covers both steps and that the action's full commit SHA matches
+the commit behind its version tag.
 
 If the Dependency Dashboard reports a failed lookup, check both repositories' release tags
 manually until a subsequent Renovate run clears the warnings. Syft versions are tracked
