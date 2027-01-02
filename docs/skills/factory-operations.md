@@ -728,7 +728,8 @@ Two limits are known:
   each, then back to v1. The last promotion pauses and the warning lists only
   the previous automated promotion. Nothing is lost, but unrelated source
   commits do not clear it. Merging the target back into the source with a real
-  merge commit does, not a squash.
+  merge commit does, not a squash. In that merge, keep the source's content
+  (`git merge -s ours`), after checking that the target has no fix of its own.
 - A missed fix. The source made and undid a change since the last promotion,
   then a maintainer makes that same change directly on the target. The next
   promotion removes it without a warning, because the check judges by content.
