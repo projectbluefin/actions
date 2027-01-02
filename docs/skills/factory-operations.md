@@ -710,6 +710,9 @@ A target's last forward promotion can share a tree with the source even when
 the branches do not share that commit. Compare the source ancestry of both
 the latest and first occurrence of each matching tree. The first occurrence
 preserves the forward order when the source later reverts to an older tree.
+The exception: ignore the first occurrence when the newer tree already repeats
+on the target. That commit may restore a reverted state, so it is not a
+checkpoint.
 Compare patches only with source commits after the checkpoint. An older
 source revert can match a new target rollback.
 A patch already ported to the source can be edited there later.
@@ -718,6 +721,21 @@ source, use the checkpoint as the base for a three-way tree comparison.
 A clean merge that produces the current source tree allows promotion, including
 when several fixes were ported in one squash. Pause on conflicts or a different
 result and report the target commits since the checkpoint for review.
+
+Two limits are known:
+
+- An unneeded pause. The source goes v1, v2, v1, v2 with a promotion after
+  each, then back to v1. The last promotion pauses and the warning lists only
+  the previous automated promotion. Nothing is lost, but unrelated source
+  commits do not clear it. Merging the target back into the source with a real
+  merge commit does, not a squash. In that merge, keep the source's content
+  (`git merge -s ours`), after checking that the target has no fix of its own.
+- A missed fix. The source made and undid a change since the last promotion,
+  then a maintainer makes that same change directly on the target. The next
+  promotion removes it without a warning, because the check judges by content.
+
+When a fix for the unneeded pause is in doubt, keep the pause: it is better than
+a lost fix.
 
 ### Queue-entry guard: avoid branch rewrites when PR is merge-queued
 
