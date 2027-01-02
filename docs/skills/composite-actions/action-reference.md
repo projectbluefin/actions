@@ -611,8 +611,8 @@ shown and attached exactly as before.
 **Empty SBOMs:** `reusable-release.yml` hands over an SBOM with no packages when generation fails.
 `sbom_diff.py` skips the package diff when either the current or the previous SBOM is empty, so the
 notes never claim that every package was removed or that nothing changed. When the current SBOM is
-empty the notes say the package list is not available, and the supply chain section stops promising a
-full SBOM (`render_notes.py` `_section_supply_chain`).
+empty the notes say the package list is not available, and the supply chain section notes that the
+attached release asset lists no packages (`render_notes.py` `_section_supply_chain`).
 
 ### Supply chain verification section (user-facing)
 
@@ -620,10 +620,17 @@ The generated `release-notes.md` always includes a **Supply chain** section
 with four numbered steps:
 
 1. **`cosign verify`** — image keyless signature (Sigstore)
-2. **`oras discover` + `oras pull`** — SBOM OCI referrer (CNCF ORAS, graduated)
-3. **`cosign verify-attestation --type https://spdx.dev/Document`** — GitHub SBOM attestation
+2. **`oras discover` + `oras pull`** — SBOM OCI referrer (CNCF ORAS, graduated), if attached to the image digest
+3. **`cosign verify-attestation --type https://spdx.dev/Document`** — GitHub SBOM attestation, if published for the image digest
 4. **`gh attestation verify`** — SLSA Build L2 provenance (GitHub CLI) +
    `cosign verify-attestation --type slsaprovenance1` as the Sigstore path
+
+**Never promise digest-level SBOM artifacts unconditionally:** `render_notes.py` only inspects the
+release SBOM file, not the OCI registry or attestation store. Published images may lack an OCI SBOM
+referrer or a signed SBOM attestation even when the release asset lists packages (for example,
+inline-generated release SBOMs, best-effort `sign-and-publish` SBOM steps, or SBOMs exceeding
+GitHub's 16 MiB attestation cap). Keep steps 2 and 3 conditionally worded regardless of package
+count, and vary only the release-asset description when `total == 0`.
 
 All install via `brew install cosign oras gh`. Do not use `slsa-verifier` here: its
 `--source-versioned-tag` needs a semver Git tag, but images are built from a branch and released
