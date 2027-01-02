@@ -571,7 +571,7 @@ calling workflow
             5. render_notes.py → release-notes.md
                  • key components table (notable packages)
                  • collapsible full SPDX package inventory
-                 • supply chain section (cosign, oras, slsa-verifier)
+                 • supply chain section (cosign, oras, gh)
             6. gh release create (attaches card PNGs when drawn + SBOM)
 ```
 
@@ -617,15 +617,17 @@ full SBOM (`render_notes.py` `_section_supply_chain`).
 ### Supply chain verification section (user-facing)
 
 The generated `release-notes.md` always includes a **Supply chain** section
-with four numbered steps, each using a CNCF / OpenSSF tool:
+with four numbered steps:
 
 1. **`cosign verify`** — image keyless signature (Sigstore)
 2. **`oras discover` + `oras pull`** — SBOM OCI referrer (CNCF ORAS, graduated)
 3. **`cosign verify-attestation --type https://spdx.dev/Document`** — GitHub SBOM attestation
-4. **`slsa-verifier verify-image`** — SLSA Build L2 provenance (OpenSSF) +
+4. **`gh attestation verify`** — SLSA Build L2 provenance (GitHub CLI) +
    `cosign verify-attestation --type slsaprovenance1` as the Sigstore path
 
-All install via `brew install cosign oras slsa-verifier`.
+All install via `brew install cosign oras gh`. Do not use `slsa-verifier` here: its
+`--source-versioned-tag` needs a semver Git tag, but images are built from a branch and released
+under tags such as `stable-20260101`.
 
 ### Per-repo `notable-packages` examples
 
