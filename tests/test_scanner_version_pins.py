@@ -1,8 +1,4 @@
-"""Keep the scanner programs our actions download from going stale unnoticed.
-
-Renovate updates ``anchore/sbom-action`` and ``trivy-action``, but not the Syft
-and Trivy versions they are told to install.
-"""
+"""Check how Renovate tracks the scanner tools and their versions."""
 
 from __future__ import annotations
 
@@ -10,16 +6,20 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).parents[1]
 SCAN_IMAGE = REPO_ROOT / "bootc-build" / "scan-image" / "action.yml"
 
 
-def _syft_manager():
+def _renovate_config():
     lines = (REPO_ROOT / ".github" / "renovate.json5").read_text().splitlines()
-    config = json.loads("\n".join(line for line in lines if not line.lstrip().startswith("//")))
-    (manager,) = [m for m in config["customManagers"] if m.get("depNameTemplate") == "anchore/syft"]
+    return json.loads("\n".join(line for line in lines if not line.lstrip().startswith("//")))
+
+
+def _syft_manager():
+    (manager,) = [m for m in _renovate_config()["customManagers"] if m.get("depNameTemplate") == "anchore/syft"]
     return manager
 
 
@@ -37,6 +37,23 @@ def test_both_trivy_steps_pin_the_same_version():
     versions = [s["with"].get("version") for s in steps if "trivy-action@" in s.get("uses", "")]
     assert len(versions) == 2
     assert versions[0] and versions[0] == versions[1]
+
+
+@pytest.mark.parametrize("package", ["aquasecurity/trivy-action", "aquasecurity/trivy"])
+def test_renovate_accepts_undated_trivy_git_tags_for_manual_review(package):
+    rules = _renovate_config()["packageRules"]
+    (rule,) = [r for r in rules if package in r.get("matchPackageNames", [])]
+    assert rule["matchPackageNames"] == [package]
+    assert rule["overrideDatasource"] == "git-tags"
+    assert rule["minimumReleaseAgeBehaviour"] == "timestamp-optional"
+    assert rule["overridePackageName"] == f"https://github.com/{package}.git"
+
+    (review,) = [r for r in rules if package in r.get("matchDepNames", [])]
+    assert rules.index(review) > rules.index(rule)
+    assert review["matchManagers"] == ["github-actions"]
+    assert review["groupName"] == "trivy scanner"
+    assert review["automerge"] is False
+    assert "needs-owner-merge" in review["addLabels"]
 
 
 def test_renovate_tracks_every_syft_version():
